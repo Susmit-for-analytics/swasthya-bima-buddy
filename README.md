@@ -6,24 +6,28 @@ Buddy explains the policy, estimates what they will pay, and starts the claim.
 Built with Google ADK and Gemini on Gemini Enterprise Agent Platform for
 #BuildwithGemini (team SynthIQ Agents).
 
-**Where it stands:** a Gemini 3.8 Live voice agent with one tool, the
-out-of-pocket estimator. It runs locally, in Docker, and on Cloud Run.
-All models run on Agent Platform; settings live in `bima_buddy/config.py`.
+**Where it stands:** a Gemini 3.8 Live voice agent with two tools: the
+out-of-pocket estimator, and the Policy Expert, which answers policy questions
+from the insurers' own wordings and names the clause. It runs locally, in
+Docker, and on Cloud Run. All models run on Agent Platform; settings live in
+`bima_buddy/config.py`.
 
 ## Contents
 
 1. [Files](#files)
 2. [Run it locally](#run-it-locally)
 3. [Try saying](#try-saying)
-4. [Run it in Docker](#run-it-in-docker)
-5. [Deploy to Cloud Run](#deploy-to-cloud-run)
+4. [Policy Expert: answers from the policy wordings](#policy-expert-answers-from-the-policy-wordings)
+5. [Run it in Docker](#run-it-in-docker)
+6. [Deploy to Cloud Run](#deploy-to-cloud-run)
 
 ## Files
 
 ```
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
-  prompts.py            what the agent is told to do
+  policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
+  prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
   models.py             the 4 models, each pinned to Agent Platform
   tools/estimator.py    out-of-pocket calculator
@@ -67,7 +71,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 11 tests pass. They make no model calls.
+**3. Run the tests.** You should see 16 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -101,6 +105,275 @@ for /f %i in ('python -m certifi') do set SSL_CERT_FILE=%i  # Windows cmd
 2. Interrupt it while it's talking: "Ruko, room rent ki limit kya hai?"
 3. Bengali: "Amar babar claim kivabe korbo?"
 4. "Mujhe kisi insaan se baat karni hai."
+5. Policy question (needs the Policy Expert set up, see below): "Mere paas Care
+   Supreme policy hai. Pre-existing disease ka waiting period kitna hai?"
+   It should give the period and say the clause it comes from.
+6. Bengali policy question: "ICICI Lombard Health AdvantEdge-e room rent er
+   limit koto?"
+
+## Policy Expert: answers from the policy wordings
+
+The voice agent must never answer policy rules from memory. For any coverage
+question (waiting period, room-rent limit, co-pay, exclusions) it calls the
+**Policy Expert**, a text agent that searches the insurers' own policy
+wording PDFs and answers with the clause it used, in the caller's language.
+
+```
+caller (voice) ──> bima_buddy (Gemini 3.8 Live)
+                      │  AgentTool: "Reply in Hindi. Care Supreme: waiting period for pre-existing diseases?"
+                      v
+                   policy_expert (Gemini 4 Hydrogen)
+                      │  VertexAiSearchTool
+                      v
+                   Agent Search data store  <──  policy PDFs in Cloud Storage
+```
+
+Seven steps, done in this order:
+
+| Step | What | Where | Status |
+|---|---|---|---|
+| 1 | Upload the policy wording PDFs to Cloud Storage | console / terminal | done |
+| 2 | Enable the Agent Search API | terminal | done |
+| 3 | Create the data store and import the PDFs | console | done |
+| 4 | Let the runtime service account search it | terminal | done |
+| 5 | Write the code: Policy Expert agent, wired into the voice agent | code | done |
+| 6 | Unit tests (no model calls) | terminal | done |
+| 7 | Real questions against the data store, then a voice test | terminal / browser | text done, voice to do |
+
+Each step below says **what** we did, **why**, and the **result**.
+
+### Step 1: upload the policy PDFs to Cloud Storage
+
+**What.** We downloaded five public policy wording PDFs from the insurers'
+websites into the local folder `policy_documents_knowledge_base/` and
+uploaded them to a Cloud Storage bucket (ours: `bima-buddy-knowledgebase`,
+location US, Standard class).
+
+```bat
+gcloud storage buckets create gs://YOUR_BUCKET --location US --uniform-bucket-level-access --project %PROJECT%
+gcloud storage cp policy_documents_knowledge_base\*.pdf gs://YOUR_BUCKET/
+```
+
+- `--location US`: a multi-region bucket; Agent Search imports from any location.
+- `--uniform-bucket-level-access`: permissions are set on the bucket only,
+  not per file (simpler and safer).
+- `gcloud storage cp ...\*.pdf`: uploads every PDF in the folder.
+
+**Why.** Agent Search imports documents from Cloud Storage. Policy wordings
+are the legal source of truth for what a policy covers, so answers must come
+from them, not from the model's memory. The local folder is in `.gitignore`,
+so the PDFs are never pushed to the public GitHub repo.
+
+**Result.** Five PDFs, 5.9 MB in total:
+
+```
+gcloud storage ls -l gs://YOUR_BUCKET
+
+   2193265  care-supreme-carehealthinsurance.pdf                 Care Health, Care Supreme
+    931353  health-advantedge-policy-wordings-icicilombard.pdf   ICICI Lombard, Health AdvantEdge
+   1214485  AdityaBirlaCapital_Activ-Health-PW.pdf               Aditya Birla, Activ Health
+   1220570  NationalMedicalInsurance_NIC.pdf                     National Insurance, National Mediclaim
+    644416  SBI-RetailHealthInsurancePolicy.pdf                  SBI General, Retail Health
+TOTAL: 5 objects
+```
+
+### Step 2: enable the Agent Search API
+
+**What.**
+
+```bat
+gcloud services enable discoveryengine.googleapis.com --project %PROJECT%
+```
+
+**Why.** `discoveryengine` is the API behind Agent Search (formerly Vertex AI
+Search). Without it the console can't create a data store and the agent
+can't search one.
+
+**Result.** The command prints `Operation ... finished successfully` (or
+nothing if it was already on).
+
+### Step 3: create the data store and import the PDFs (console)
+
+**What.** In the console: **AI Applications > Data stores > Create data
+store > Cloud Storage**. Select the bucket, choose **Unstructured documents**
+and **one-time ingestion**, then these settings:
+
+| Setting | Value we used | Why |
+|---|---|---|
+| Location | `global` | the default for Agent Search; the agent code uses `locations/global` |
+| Data store name | `bima-policy-wordings` | the console adds a number to make the ID |
+| Document parser | Layout Parser | understands PDF layout: headings, numbered clauses, tables |
+| Enable table annotation | on | sub-limits, waiting periods and room categories are often in tables; this adds a text description of each table so search can find it |
+| Enable image annotation | off | the wordings are text; nothing useful in images |
+| Enable Gemini enhancement (preview) | off | preview feature, not needed |
+| Advanced chunking | on, 500 tokens | splits each PDF into pieces of about one clause, so search returns the exact clause, not a whole chapter |
+| Include ancestor headings in chunks | on | each chunk keeps its section heading (for example "4. Exclusions > 4.1 Waiting periods"), so the answer can name the clause |
+| Access control information | off | these are public documents |
+| Pricing | general (pay-as-you-go) | billed per query; a few hundred demo queries cost very little. We skipped the Gemini Enterprise subscription it suggests |
+
+Chunk settings are fixed when the data store is created. To change them you
+have to delete and recreate the data store.
+
+**Why.** The data store is the search index: Agent Search reads each PDF with
+the layout parser, cuts it into clause-sized chunks with their headings, and
+indexes them. Gemini then searches this index while answering (grounding).
+
+**Result.** Data store ID `bima-policy-wordings_1796466154005` (shown on the
+**Details** page), region `global`, type "Unstructured data".
+
+The import took **14 minutes** (10:25 to 10:39 UTC) and brought in **5 of 5**
+documents with no errors. Two things to know:
+
+- The console shows a green tick on "Last document import" as soon as the
+  import *starts*. It is finished only when the **Documents** tab lists every
+  PDF. Before that, searches return nothing: our first test question got
+  "The policy wording I have does not say this." because the index was still
+  empty.
+- "Number of documents" on the Details page updates late; trust the
+  **Documents** tab.
+
+We copied the data store ID into `POLICY_DATASTORE_ID` in
+`bima_buddy/config.py`. The code builds the full resource name from it and
+the project:
+
+```
+projects/YOUR_PROJECT_ID/locations/global/collections/default_collection/dataStores/bima-policy-wordings_1796466154005
+```
+
+To use another data store without changing code, set the `POLICY_DATASTORE`
+environment variable to its full resource name.
+
+### Step 4: let the runtime service account search it
+
+**What.**
+
+```bat
+gcloud projects add-iam-policy-binding %PROJECT% --member serviceAccount:%RUNTIME_SA% --role roles/discoveryengine.viewer --condition=None --format=none
+```
+
+| Role | Given to | Why |
+|---|---|---|
+| `roles/discoveryengine.viewer` | `bima-buddy-sa` (Cloud Run's runtime account) | search the data store, read-only; it can't change or delete it |
+
+**Why.** On Cloud Run the app runs as `bima-buddy-sa`, which so far could
+only call Gemini, read secrets and write logs and traces. Without this role
+every policy question on Cloud Run would fail with a permission error.
+Locally the app uses your own gcloud login, which already has access as
+project owner, so local tests work even before this step.
+
+**Result.** The runtime account now has five roles. Check:
+
+```bat
+gcloud projects get-iam-policy %PROJECT% --flatten="bindings[].members" --filter="bindings.members:bima-buddy-sa" --format="value(bindings.role)"
+```
+
+```
+roles/aiplatform.user
+roles/cloudtrace.agent
+roles/discoveryengine.viewer
+roles/logging.logWriter
+roles/secretmanager.secretAccessor
+```
+
+### Step 5: write the code
+
+**What.**
+
+| File | Change |
+|---|---|
+| `bima_buddy/config.py` | new setting `policy_datastore`: the data store's full resource name, built from the project and `POLICY_DATASTORE_ID` |
+| `bima_buddy/policy_expert.py` | new: `policy_expert`, a Gemini 4 Hydrogen `LlmAgent` whose only tool is `VertexAiSearchTool(data_store_id=...)` |
+| `bima_buddy/prompts.py` | new `POLICY_EXPERT_INSTRUCTION`; the voice prompt gets a "Helping with policy questions" section |
+| `bima_buddy/agent.py` | the voice agent's tools are now `[estimate_out_of_pocket, AgentTool(agent=policy_expert)]` |
+
+**Why it is built this way.**
+
+- **`VertexAiSearchTool` must be the only tool in its agent** (an ADK rule).
+  So it lives in its own small agent, `policy_expert`.
+- **A Live (voice) agent can't hand the conversation over to a text agent.**
+  So the voice agent calls `policy_expert` as a tool, through `AgentTool`:
+  it sends one short question and gets back the answer, like any other tool.
+- **Gemini 4 Hydrogen** (the text reasoning model) runs the Policy Expert,
+  not the Live model: reading legal wording carefully is a text task.
+- **The answer is in the caller's language: Hindi, Bengali, English or
+  Hinglish.** The voice agent starts each question with the language
+  ("Reply in Bengali. ICICI Lombard Health AdvantEdge: room rent limit?").
+  The wordings are in English, so the Policy Expert searches in English,
+  then answers in the language asked for. Insurer and plan names, clause
+  numbers and defined terms ("pre-existing disease", "co-pay") stay in
+  English, as on the paper, and the `Source:` line is always English so the
+  citation is exact. Hydrogen does the translation, not the voice model, so
+  legal wording is translated carefully, and the same Policy Expert can
+  later serve desk staff in text too.
+- **The Policy Expert's prompt** tells it to: answer only from the passages
+  found; keep numbers exactly as written; end with `Source: insurer,
+  document, clause`; and, when the passages don't answer, say "The policy
+  wording I have does not say this." (in the reply language) instead of
+  guessing.
+- **The voice prompt** tells Buddy to: always call `policy_expert` for
+  policy rules; first ask which insurer and plan; read out the answer and
+  its source; and offer a callback from a claims officer if the wording
+  doesn't say.
+
+### Step 6: unit tests
+
+**What.**
+
+```bash
+pytest tests -v
+```
+
+The five new tests in `tests/test_policy_expert.py` check the wiring
+without calling any model or the search:
+
+| Test | Checks |
+|---|---|
+| `test_policy_expert_has_only_the_search_tool` | exactly one tool, and it is `VertexAiSearchTool` |
+| `test_policy_expert_searches_the_policy_datastore` | it points at our data store in `locations/global` |
+| `test_policy_expert_uses_reasoning_model` | it runs on Gemini 4 Hydrogen |
+| `test_voice_agent_calls_policy_expert_as_a_tool` | the voice agent has it as an `AgentTool`, not a sub-agent |
+| `test_policy_expert_replies_in_the_callers_language` | the prompts cover Hindi, Bengali, English and Hinglish |
+
+**Why.** These run in GitHub Actions on every push, with no Google
+credentials, and catch wiring mistakes before a deploy.
+
+**Result.** `16 passed` (11 earlier tests + 5 new), both with a gcloud login
+and with none.
+
+### Step 7: real questions, then a voice test
+
+**What.** We sent questions straight to `policy_expert` (text, no voice),
+using a local gcloud login, and checked the answer and which PDF the search
+used. Then we tested by voice in `adk web --no-reload` (examples 5 and 6 in
+[Try saying](#try-saying)). In the voice test, the **Events** panel shows a
+`policy_expert` function call and its answer with the source.
+
+**Why.** Unit tests prove the wiring; only a real question proves that the
+search finds the right clause and the answer is correct, in each language.
+
+**Result.** Every answer came from the right insurer's PDF and named the
+clause:
+
+| Asked (language) | Answer (short) | Source it gave |
+|---|---|---|
+| Care Supreme: pre-existing disease waiting period? (English) | 36 months; can be changed with the PED Wait Period Modification option | Care Supreme, clause 4.1(a)(i) (Excl01) |
+| ICICI Lombard Health AdvantEdge: room rent limit? (English) | 1% of sum insured (ICU 2%) up to ₹4 lakh; no cap from ₹5 lakh | Health AdvantEdge, clause 1 and clause 16 |
+| Care Supreme: cosmetic dental treatment for a pet dog? (trick question) | No: pets aren't insured persons; cosmetic treatment is excluded | Care Supreme, clause 2.2.13 and Excl08 |
+| Care Supreme: pre-existing disease waiting period? (Hindi) | answered in Devanagari: "36 महीने" | clause 4.1 (a) (i) |
+| ICICI Lombard: room rent limit? (Bengali) | answered in Bengali script: 1% up to ₹4 lakh | clause 1 and clause 16 |
+| Aditya Birla Activ Health: co-pay? (Hinglish) | answered in Roman Hindi: 10/15/25% zone co-pay, 10% non-PPN | clauses 20, 21, 37, 38 |
+| केयर सुप्रीम में मोतियाबिंद का waiting period? (asked in Hindi) | answered in Hindi: 24 months | clause 4.1(a)(ii) (Excl02) |
+
+Example (Bengali):
+
+```
+Q: Reply in Bengali. ICICI Lombard Health AdvantEdge: room rent er limit koto?
+A: ICICI Lombard Health AdvantEdge পলিসিতে Rs. 4 Lakhs পর্যন্ত Annual Sum Insured-এর
+   ক্ষেত্রে room rent চার্জ Annual Sum Insured-এর 1%-এ সীমাবদ্ধ। Rs. 5 Lakhs এবং তার
+   বেশি Annual Sum Insured-এর পলিসিতে কোনো room rent ক্যাপিং থাকে না। ...
+   Source: ICICI Lombard, Health AdvantEdge Policy Wordings, clause 1. In-patient
+   Treatment (Room Rent charges) and clause 16. Room Rent Capping
+```
 
 ## Run it in Docker
 
@@ -202,7 +475,7 @@ Four steps, done in this order:
 | 1 | One-time GCP setup: runtime service account, roles, image repository | terminal | done |
 | 2 | `deploy.sh` and a first deploy by hand, then test on Cloud Run | terminal | done |
 | 3 | Workload Identity Federation + deployer service account | terminal | done |
-| 4 | GitHub Actions: run tests, then deploy on every push to `main` | GitHub | next |
+| 4 | GitHub Actions: run tests, then deploy on every push to `main` | GitHub | done |
 
 The first deploy is done by hand, so that if something fails we know whether
 the problem is the app or the CI.
@@ -260,6 +533,9 @@ for %r in (roles/aiplatform.user roles/secretmanager.secretAccessor roles/cloudt
 | `roles/secretmanager.secretAccessor` | read secrets through `get_secret()` |
 | `roles/cloudtrace.agent` | write traces to Cloud Trace |
 | `roles/logging.logWriter` | write logs to Cloud Logging |
+
+The Policy Expert adds a fifth role, `roles/discoveryengine.viewer`, granted
+in [its own section](#step-4-let-the-runtime-service-account-search-it).
 
 - `for %r in (...) do ...` runs the same command once per role (cmd syntax;
   in a `.bat` file write `%%r`).

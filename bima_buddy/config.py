@@ -1,6 +1,6 @@
 """Central configuration: plain settings and secrets, in one place.
 
-Plain settings (model IDs, locations, resource names) have defaults here and
+Plain settings (model IDs, locations, the policy data store) have defaults here and
 can be overridden by environment variables. Cloud Run sets them at deploy
 time with --set-env-vars; locally an optional .env can override them.
 
@@ -46,18 +46,35 @@ class Settings:
     vision_model: str
     judge_model: str
     text_location: str
+    # Agent Search (Vertex AI Search) data store with the insurer policy wordings.
+    policy_datastore: str
+
+
+# The data store's ID, as shown on its Details page in the console.
+POLICY_DATASTORE_ID = "bima-policy-wordings_1796466154005"
+
+
+def _policy_datastore(project: str | None) -> str:
+    """Full resource name of the policy-wording data store (global location)."""
+    return os.getenv(
+        "POLICY_DATASTORE",
+        f"projects/{project or 'YOUR_PROJECT_ID'}/locations/global/collections/"
+        f"default_collection/dataStores/{POLICY_DATASTORE_ID}",
+    )
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    project = _detect_project()
     return Settings(
-        project=_detect_project(),
+        project=project,
         live_model=os.getenv("LIVE_MODEL", "gemini-3.8-live"),
         live_location=os.getenv("LIVE_LOCATION", "us-central1"),
         reasoning_model=os.getenv("REASONING_MODEL", "gemini-4-hydrogen"),
         vision_model=os.getenv("VISION_MODEL", "gemini-3.8-flash"),
         judge_model=os.getenv("JUDGE_MODEL", "gemini-4-carbon"),
         text_location=os.getenv("TEXT_LOCATION", "global"),
+        policy_datastore=_policy_datastore(project),
     )
 
 
