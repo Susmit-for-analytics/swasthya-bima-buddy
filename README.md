@@ -102,8 +102,8 @@ app = get_fast_api_app(
 )
 ```
 
-- `agents_dir`: every folder in it is an agent. In the image that is only
-  `bima_buddy/`.
+- `agents_dir`: the folder `main.py` is in (`/app` in the image). Every
+  folder in it is an agent; in the image that is only `bima_buddy/`.
 - `session_service_uri`: sessions stay in memory for now. A later step points
   `SESSION_DB_URL` at Cloud SQL. Without it, ADK would try to write a local
   `.adk/` folder, which the non-root container user cannot do.
