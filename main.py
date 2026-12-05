@@ -20,8 +20,15 @@ from google.adk.cli.fast_api import get_fast_api_app
 # The folder this file is in (/app in the container). It holds bima_buddy/.
 AGENTS_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Browser origins ADK accepts besides the service's own URL. Through
+# `gcloud run services proxy` the page runs at http://localhost:8080 while
+# Cloud Run sees its run.app host; without this, ADK's origin check answers
+# 403 to the dev UI's scripts and to the voice WebSocket.
+ALLOW_ORIGINS = ["http://localhost:8080"]
+
 app = get_fast_api_app(
     agents_dir=AGENTS_DIR,
+    allow_origins=ALLOW_ORIGINS,
     session_service_uri=os.getenv("SESSION_DB_URL", "memory://"),
     artifact_service_uri="memory://",
     web=True,

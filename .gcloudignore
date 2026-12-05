@@ -1,0 +1,10 @@
+# Files gcloud does not upload to Cloud Build on `gcloud run deploy --source .`
+# (the Dockerfile and .dockerignore then decide what goes into the image).
+.gcloudignore
+.git
+.gitignore
+.github/
+tests/
+
+# Everything in .gitignore too: the venv, caches, .env, CLAUDE.md.
+#!include:.gitignore
