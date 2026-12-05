@@ -15,3 +15,5 @@ conftest.py
 requirements-dev.txt
 CLAUDE.md
 README.md
+scripts/
+samples/

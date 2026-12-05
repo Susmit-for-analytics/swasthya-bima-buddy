@@ -7,3 +7,4 @@ __pycache__/
 .adk/
 CLAUDE.md
 policy_documents_knowledge_base/
+samples/

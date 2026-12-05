@@ -6,10 +6,10 @@ Buddy explains the policy, estimates what they will pay, and starts the claim.
 Built with Google ADK and Gemini on Gemini Enterprise Agent Platform for
 #BuildwithGemini (team SynthIQ Agents).
 
-**Where it stands:** a Gemini 3.8 Live voice agent with two tools: the
-out-of-pocket estimator, and the Policy Expert, which answers policy questions
-from the insurers' own wordings and names the clause. It runs locally, in
-Docker, and on Cloud Run. All models run on Agent Platform; settings live in
+**Where it stands:** a Gemini 3.8 Live voice agent that reads the policy
+e-card from a photo, answers policy questions from the insurers' own wordings
+with the clause (the Policy Expert), and estimates the out-of-pocket amount.
+It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; settings live in
 `bima_buddy/config.py`.
 
 ## Contents
@@ -18,8 +18,9 @@ Docker, and on Cloud Run. All models run on Agent Platform; settings live in
 2. [Run it locally](#run-it-locally)
 3. [Try saying](#try-saying)
 4. [Policy Expert: answers from the policy wordings](#policy-expert-answers-from-the-policy-wordings)
-5. [Run it in Docker](#run-it-in-docker)
-6. [Deploy to Cloud Run](#deploy-to-cloud-run)
+5. [E-card reader: insurer, plan and sum insured from a photo](#e-card-reader-insurer-plan-and-sum-insured-from-a-photo)
+6. [Run it in Docker](#run-it-in-docker)
+7. [Deploy to Cloud Run](#deploy-to-cloud-run)
 
 ## Files
 
@@ -27,12 +28,16 @@ Docker, and on Cloud Run. All models run on Agent Platform; settings live in
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
+  callbacks.py          answers chat messages: reads an e-card photo attached in the chat
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
   models.py             the 4 models, each pinned to Agent Platform
   tools/estimator.py    out-of-pocket calculator
+  tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
 tests/                  checks that run without calling any model
 conftest.py             lets pytest import bima_buddy
+scripts/
+  make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -71,7 +76,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 16 tests pass. They make no model calls.
+**3. Run the tests.** You should see 47 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -110,6 +115,9 @@ for /f %i in ('python -m certifi') do set SSL_CERT_FILE=%i  # Windows cmd
    It should give the period and say the clause it comes from.
 6. Bengali policy question: "ICICI Lombard Health AdvantEdge-e room rent er
    limit koto?"
+7. E-card (see [Step 3b](#step-3b-connect-it-to-the-voice-agent)): attach a
+   sample card with the paperclip and send it, then on the call say "Maine
+   card bhej diya." It should name the insurer, plan and sum insured.
 
 ## Policy Expert: answers from the policy wordings
 
@@ -138,7 +146,7 @@ Seven steps, done in this order:
 | 4 | Let the runtime service account search it | terminal | done |
 | 5 | Write the code: Policy Expert agent, wired into the voice agent | code | done |
 | 6 | Unit tests (no model calls) | terminal | done |
-| 7 | Real questions against the data store, then a voice test | terminal / browser | text done, voice to do |
+| 7 | Real questions against the data store, then a voice test | terminal / browser | done |
 
 Each step below says **what** we did, **why**, and the **result**.
 
@@ -374,6 +382,261 @@ A: ICICI Lombard Health AdvantEdge পলিসিতে Rs. 4 Lakhs পর্�
    Source: ICICI Lombard, Health AdvantEdge Policy Wordings, clause 1. In-patient
    Treatment (Room Rent charges) and clause 16. Room Rent Capping
 ```
+
+## E-card reader: insurer, plan and sum insured from a photo
+
+The family photographs the policy e-card (the health card from the insurer or
+TPA). Buddy reads the insurer, plan, policy number, member, sum insured,
+validity and TPA from it, so the family doesn't have to read long numbers
+aloud in a noisy ward. The shortlist feedback asked us to *"validate e-card
+OCR accuracy on blurry photos"*, so the reader is built to refuse unreadable
+photos and to read back anything it is unsure of.
+
+```
+photo ──> 1. blur check (Pillow, no model call)
+             │ too blurry? -> "please retake: card flat, good light, hold steady"
+             v
+          2. Gemini 3.8 Flash, structured output
+             │ every field: {value, confidence 0..1}
+             v
+          3. format checks (plain code)
+             │ sum insured sane? dates valid? policy expired? policy number shape?
+             v
+          card + "please_confirm": fields with low confidence or a failed check,
+          which the voice agent reads back for the caller to confirm or correct
+```
+
+Three steps, done in this order:
+
+| Step | What | Status |
+|---|---|---|
+| 3a | The reader on its own, synthetic sample cards, unit tests | done |
+| 3b | Connect it to the voice agent: attach the photo in the adk web chat, `read_ecard`, spoken confirmation | built; voice test to do |
+| 3c | Accuracy table on all sample cards: sharp, blurred, tilted, dark | to do |
+
+### Step 3a: the reader on its own
+
+**What.**
+
+| File | What it does |
+|---|---|
+| `bima_buddy/tools/ecard.py` | `blur_score()`, `extract_ecard()`, `check_ecard()`, and the two tools the voice agent will use in 3b: `read_ecard` and `confirm_ecard_field` |
+| `bima_buddy/prompts.py` | `ECARD_EXTRACTION_PROMPT`: read each field exactly as printed; how to score confidence |
+| `scripts/make_sample_ecards.py` | draws 5 synthetic e-cards, each in 5 photo conditions, into `samples/ecards/` |
+| `tests/test_ecard.py` | 22 tests for the blur check, amount and date parsing, and the format checks |
+| `requirements.txt` | adds `pillow` (image library for the blur check) |
+
+Make the sample cards, then try the reader on them:
+
+```bat
+python scripts/make_sample_ecards.py
+python -m bima_buddy.tools.ecard samples/ecards/care_supreme_sharp.png
+python -m bima_buddy.tools.ecard samples/ecards/icici_advantedge_blur.png
+python -m bima_buddy.tools.ecard samples/ecards/sbi_retail_dark.png
+python -m bima_buddy.tools.ecard samples/ecards/care_supreme_heavy_blur.png
+pytest tests -v
+```
+
+- `python -m bima_buddy.tools.ecard FILE` runs the reader on one photo, with
+  no voice agent: it prints the blur score, what Gemini read (with
+  confidence), and the result of the format checks.
+- `samples/` is in `.gitignore`: the script makes the same cards again any time.
+
+**Why it is built this way.**
+
+- **Synthetic cards only.** Every sample card is invented: fake people, fake
+  policy numbers, a red "SAMPLE - NOT A REAL CARD" banner, no logos. Only the
+  insurer and plan names are real (the five in our Agent Search data store),
+  so the Policy Expert can find the matching wording. We never test with real
+  people's cards.
+- **Five photo conditions per card**, the ones the feedback asks about:
+
+  | Condition | How it is made | Expected |
+  |---|---|---|
+  | `sharp` | clean card on a grey "table" | read |
+  | `blur` | Gaussian blur radius 2: soft but readable | read |
+  | `heavy_blur` | Gaussian blur radius 4: unreadable | refused, ask for a retake |
+  | `tilt` | rotated 9 degrees | read |
+  | `dark` | brightness cut to 35% | read |
+
+- **Blur check first, in plain code** (`blur_score`). The photo is turned
+  grey, scaled to 1000 px wide (so phone resolution doesn't matter),
+  contrast-stretched (so a dark photo isn't mistaken for a blurry one), and
+  passed through a Laplacian (edge) filter. Sharp text has strong edges, so a
+  high variance; blur softens edges, so a low variance. Below 30 the photo is
+  refused *before* any model call: no cost, and no guessing digits from a
+  smudge.
+- **How the threshold of 30 was chosen.** We measured the sample cards:
+
+  | Photo | Blur score |
+  |---|---|
+  | sharp | 770 to 960 |
+  | tilted | 620 to 800 |
+  | dark (before contrast stretch) | about 240, would have been wrongly refused at 300 |
+  | dark (after contrast stretch) | 900 to 970 |
+  | blur radius 1.5 / 2 / 2.5 | 111 / 37 / 15 (text still readable) |
+  | blur radius 4 | 5 (unreadable) |
+
+  So the check only refuses photos that are clearly unreadable; borderline
+  photos go on to Gemini, and its confidence decides what is read back.
+- **Gemini 3.8 Flash with structured output** (`extract_ecard`), as in the
+  deck. A Pydantic schema (`ECard`) makes Gemini return every field as
+  `{value, confidence}`: no free text to parse. `temperature=0` so the same
+  photo gives the same answer. Flash is fast and cheap, and reads blurred and
+  tilted photos better than plain OCR (Tesseract), which returns raw text
+  with no field names and no confidence.
+- **Format checks in plain code** (`check_ecard`): insurer, policy number,
+  member name and sum insured must be present; the sum insured must parse
+  ("5,00,000", "5 Lakh", "1 Crore") to between ₹50,000 and ₹10 crore; the
+  dates must parse and the policy must not be expired; the policy number must
+  look like one. A model can misread; code catches readings that can't be right.
+- **Read-back list** (`please_confirm`): every field with confidence below
+  0.85 or a failed check. In 3b the voice agent reads these back one by one
+  and the caller says "haan" or corrects it.
+
+**Result.**
+
+`pytest tests -v`: **38 passed** (16 earlier + 22 new), no model calls.
+
+Gemini 3.8 Flash on four sample photos:
+
+| Photo | Blur score | Result |
+|---|---|---|
+| `care_supreme_sharp` | 895 | all 10 fields correct, confidence 0.99, nothing to read back |
+| `icici_advantedge_blur` (radius 2) | 41 | all 10 fields correct, including `4128/SMP/88231044/00/000`; confidence 0.98 to 0.99 |
+| `sbi_retail_dark` | 967 | all 10 fields correct, confidence 0.99 |
+| `care_supreme_heavy_blur` | 5 | refused before any model call: "too blurry, retake" |
+
+Example output (sharp card, shortened):
+
+```
+blur score 895 (threshold 30)
+{"insurer": {"value": "Care Health Insurance Ltd", "confidence": 0.99},
+ "plan_name": {"value": "Care Supreme", "confidence": 0.99},
+ "policy_number": {"value": "SMP71234567", "confidence": 0.99}, ...}
+{"card": {...}, "sum_insured_rupees": 500000, "problems": {}, "please_confirm": []}
+```
+
+### Step 3b: connect it to the voice agent
+
+Everything happens inside adk web: no separate screen. The family attaches
+the e-card photo in the chat with the **paperclip** button, and talks on the
+**call** (phone) button.
+
+```
+family: paperclip -> attach e-card photo -> send          (a chat message, POST /run_sse)
+   │
+   v
+handle_chat_upload (before_agent_callback on bima_buddy)
+   │  blur check -> Gemini 3.8 Flash -> format checks
+   │  readable?  save photo as session artifact "ecard" (Artifacts tab) + card in state
+   v
+chat reply: "E-card read. Please check: Insurer ..., Plan ..., Sum insured ..."
+
+family on the call: "card bhej diya"                       (voice, /run_live)
+   │
+   v
+Buddy calls read_ecard -> reads artifact "ecard" -> says insurer, plan, sum insured,
+reads back doubtful fields -> family says "haan" or corrects -> confirm_ecard_field
+```
+
+| File | Change |
+|---|---|
+| `bima_buddy/callbacks.py` | new: `handle_chat_upload`, the `before_agent_callback` that answers chat messages |
+| `bima_buddy/agent.py` | the voice agent gets `before_agent_callback=handle_chat_upload` and the tools `read_ecard`, `confirm_ecard_field`, `estimate_out_of_pocket`, `policy_expert` |
+| `bima_buddy/tools/ecard.py` | `read_photo()`: the three stages together, shared by the callback and the tool; `read_ecard` reads the artifact |
+| `bima_buddy/prompts.py` | new "Reading the e-card" section in `VOICE_INSTRUCTION`; the money and policy sections take insurer, plan and sum insured from the card instead of asking |
+| `tests/test_ecard.py` | 9 more tests for the tools and the callback |
+
+**Why it is built this way.**
+
+- **A call in adk web carries only audio.** We checked adk web's code: the
+  call (phone) button opens a WebSocket (`/run_live`) that sends only
+  microphone audio (and camera frames in video mode). A file attached with
+  the paperclip is sent as a normal chat message (`POST /run_sse`), even
+  while a call is running.
+- **Our Live voice model can't answer chat messages**: it only takes calls.
+  So before this step, attaching a photo gave an error.
+- **A `before_agent_callback` answers chat messages itself**, before the
+  model is called. ADK runs it at the start of every turn:
+  - chat message with a photo: run the e-card reader and reply in the chat
+    with what was read. If the photo was readable, save it as the session
+    artifact `ecard` (it appears in adk web's **Artifacts** tab) and the card
+    in session state. A blurry photo gets a "please retake" reply and is
+    *not* saved, so it never replaces a good card read earlier.
+  - chat message with only text: reply "I am a voice assistant: press the
+    call button", instead of an error.
+  - a call: there is no chat message, so the callback returns `None` and
+    the voice agent runs as usual.
+- **The chat and the call meet in the same session.** The callback saves
+  the photo as an artifact of the session; on the call, `read_ecard` loads
+  that artifact with `tool_context.load_artifact("ecard")`. Artifacts are
+  read fresh from the artifact service, so the call sees a photo attached
+  after the call started.
+- **Two small tools.** `read_ecard` reads and checks the card.
+  `confirm_ecard_field` saves what the caller confirmed or corrected. The
+  spoken read-back happens between them, so a misread digit is corrected by
+  the family before anything uses it.
+- **The card goes into session state** (`state["ecard"]`): insurer, plan,
+  sum insured (also as a number, `sum_insured_rupees`), and which fields
+  were confirmed (`state["ecard_confirmed"]`). Later steps (claims, Cloud
+  SQL) read it from there.
+- **The voice prompt** tells Buddy to: offer the photo early ("attach it in
+  the chat with the paperclip"); call `read_ecard` when the caller says it is
+  sent; on error, say the retake advice in the caller's language; on
+  success, say insurer, plan and sum insured, then read back each doubtful
+  field slowly, letter by letter; not read out full policy numbers
+  otherwise; and use the card for the Policy Expert and the estimator
+  without asking again.
+
+**How to test it.**
+
+```bat
+python scripts/make_sample_ecards.py
+adk web --no-reload
+```
+
+1. Open http://localhost:8000 and choose `bima_buddy`.
+2. Click the **paperclip**, choose `samples/ecards/care_supreme_sharp.png`, and
+   press send. The chat replies "E-card read. Please check: ..." with all
+   fields, and `ecard` appears in the **Artifacts** tab.
+3. Click the **call** button and say "Maine card bhej diya." Buddy should
+   name Care Supreme and ₹5 lakh. Then ask, without naming the insurer:
+   "Pre-existing disease ka waiting period kitna hai?" (36 months, from the
+   Care Supreme wording).
+4. Attach `samples/ecards/sbi_retail_heavy_blur.png`: the chat asks for a
+   retake, and the Care Supreme card stays in the Artifacts tab.
+
+**Result.**
+
+On a local server (`uvicorn main:app`), we sent exactly what adk web sends
+when you attach a file and press send (`POST /run_sse` with the photo in the
+message):
+
+| Chat message | Reply in the chat |
+|---|---|
+| "hello" (text only) | "I am Swasthya-Bima Buddy, a voice assistant: press the call (phone) button ..." |
+| `icici_advantedge_sharp.png` | "E-card read. Please check:" and all 10 fields correct (ICICI Lombard General Insurance, Health AdvantEdge, 4128/SMP/88231044/00/000, Sunita Ghosh, 10,00,000, ...) |
+| `sbi_retail_heavy_blur.png` | "The photo is blurry. Please put the card flat on a table, in good light without glare, hold the phone steady, and take it again." |
+
+After these, the session had the artifact `ecard` and `state["ecard"]` with
+plan Health AdvantEdge and `sum_insured_rupees` 1000000.
+
+The voice tools in an ADK runner with real Gemini calls (a text stand-in for
+the voice agent, same prompt and tools):
+
+| Photo in the session | Caller said | Buddy said |
+|---|---|---|
+| `care_supreme_sharp` | "Maine card upload kar diya." | "Aapki policy Care Health Insurance ka Care Supreme plan hai, aur sum insured paanch lakh rupaye hai. Bataiye, main aapki kya madad kar sakta hoon?" |
+| `sbi_retail_heavy_blur` | "Ami card er chobi pathiyechi." | "Chobi-ta ektu jhapsha esheche, tai pora jachhe na. Doya kore card-ta tebiler opor soman kore rekhe, jhalok chara bhalo aaloy, phone-ta sthir rekhe aarekbar chobi tule pathan." |
+
+`pytest tests -v`: **47 passed**. The 9 new tests: no photo gives "attach
+it with the paperclip"; a blurry photo is refused *without* calling Gemini;
+a sharp photo is read and saved to state with the doubtful field in
+`please_confirm`; `confirm_ecard_field` saves a correction and rejects
+unknown fields; the voice agent has all four tools; the callback lets calls
+through, answers text-only messages, saves a readable photo and lists the
+fields, and does not save a blurry one.
 
 ## Run it in Docker
 

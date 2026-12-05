@@ -5,6 +5,7 @@
 .gitignore
 .github/
 tests/
+scripts/
 
 # Everything in .gitignore too: the venv, caches, .env, CLAUDE.md.
 #!include:.gitignore
