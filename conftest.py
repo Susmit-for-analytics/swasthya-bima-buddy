@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-05
-
 """Makes the bima_buddy package importable for pytest."""
 
 import sys

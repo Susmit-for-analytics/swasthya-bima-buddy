@@ -1,0 +1,17 @@
+# Keep the build context small and free of local files and secrets.
+.git
+.gitignore
+.dockerignore
+.env
+.venv/
+gcp_bima_buddy/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+**/.adk/
+tests/
+conftest.py
+requirements-dev.txt
+CLAUDE.md
+README.md

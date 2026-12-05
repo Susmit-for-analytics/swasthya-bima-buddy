@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Out-of-pocket estimator for Indian health-insurance claims.
 
 Deterministic on purpose: the model never does this arithmetic itself. It

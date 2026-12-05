@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """One place for every model the project uses, all served by Agent Platform.
 
 Each model gets its own google-genai client through `client_kwargs`, so the

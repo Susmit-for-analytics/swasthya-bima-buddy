@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Central configuration: plain settings and secrets, in one place.
 
 Plain settings (model IDs, locations, resource names) have defaults here and

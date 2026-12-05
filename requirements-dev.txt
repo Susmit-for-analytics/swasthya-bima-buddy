@@ -1,0 +1,4 @@
+# Runtime dependencies plus test tools. Used locally and in GitHub Actions.
+
+-r requirements.txt
+pytest>=8.0.0

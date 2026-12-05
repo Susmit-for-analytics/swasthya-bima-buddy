@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Checks config and that every model is pinned to Agent Platform.
 
 No model calls; only the client configuration is inspected.

@@ -1,10 +1,9 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-05
+# Runtime dependencies (installed in the container). Tests: requirements-dev.txt.
 
 google-adk>=2.16.0
 google-genai>=2.24.0
 google-auth>=2.40.0
 google-cloud-secret-manager>=2.24.0
+opentelemetry-exporter-gcp-trace>=1.9,<2
 python-dotenv>=1.0.0
 certifi
-pytest>=8.0.0

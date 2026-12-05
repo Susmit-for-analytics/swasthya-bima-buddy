@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Unit tests for the estimator tool. No model calls.
 
 Run from the project root:

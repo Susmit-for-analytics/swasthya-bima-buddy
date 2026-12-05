@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Instruction text for the voice agent, kept apart from agent wiring."""
 
 VOICE_INSTRUCTION = """

@@ -1,6 +1,3 @@
-# Author: Susmit Banerjee
-# Date: 2026-12-04
-
 """Swasthya-Bima Buddy voice agent, step 1: Live voice + estimator tool.
 
 An ordinary LlmAgent on a Live API model. The adk web call (phone) button
