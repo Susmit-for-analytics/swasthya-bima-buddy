@@ -1,0 +1,68 @@
+# Runs the tests on every push and pull request, and deploys to Cloud Run
+# when a push to main passes them.
+#
+# GitHub logs in to Google Cloud with Workload Identity Federation: no key is
+# stored anywhere. It needs three repository variables (Settings > Secrets and
+# variables > Actions > Variables): GCP_PROJECT, WIF_PROVIDER, DEPLOYER_SA.
+
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:        # adds a "Run workflow" button on the Actions tab
+
+# Least privilege for the workflow's GitHub token:
+#   contents: read   check out the code
+#   id-token: write  ask GitHub for the signed ID token that WIF exchanges
+permissions:
+  contents: read
+  id-token: write
+
+# Never run two deploys of the same branch at once; queue the newer one.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip                            # reuse downloaded packages between runs
+          cache-dependency-path: requirements*.txt
+
+      - name: Install packages
+        run: pip install -r requirements-dev.txt
+
+      - name: Run tests (no model calls, no credentials needed)
+        run: pytest tests -v
+
+  deploy:
+    needs: test                                 # only if every test passed
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Log in to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Deploy to Cloud Run
+        run: bash deploy.sh
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}

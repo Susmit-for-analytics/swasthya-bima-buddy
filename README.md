@@ -37,6 +37,8 @@ requirements.txt        packages the app needs (go into the image)
 requirements-dev.txt    the same + pytest (local and CI)
 
 deploy.sh               deploys to Cloud Run
+.github/workflows/
+  deploy.yml            GitHub Actions: test, then deploy on push to main
 .gcloudignore           files not uploaded when deploying
 .gitattributes          keeps .sh files on Linux line endings
 ```
@@ -199,7 +201,7 @@ Four steps, done in this order:
 |---|---|---|---|
 | 1 | One-time GCP setup: runtime service account, roles, image repository | terminal | done |
 | 2 | `deploy.sh` and a first deploy by hand, then test on Cloud Run | terminal | done |
-| 3 | Workload Identity Federation + deployer service account | terminal | next |
+| 3 | Workload Identity Federation + deployer service account | terminal | done |
 | 4 | GitHub Actions: run tests, then deploy on every push to `main` | GitHub | next |
 
 The first deploy is done by hand, so that if something fails we know whether
@@ -367,8 +369,157 @@ speak. Stop the proxy with Ctrl+C.
 gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=bima-buddy" --project %PROJECT% --limit 20 --freshness 30m --format="value(timestamp,severity,textPayload)"
 ```
 
-### Steps 3 and 4
+### Step 3: Workload Identity Federation + deployer service account
 
-Coming next: Workload Identity Federation, so GitHub can deploy without any
-stored key, and a GitHub Actions workflow that runs the tests and then
-`deploy.sh` on every push to `main`.
+**The idea.** GitHub Actions must log in to Google Cloud to deploy. The old
+way is a service-account JSON key stored as a GitHub secret: a long-lived
+password that can leak. Workload Identity Federation (WIF) needs no key:
+
+1. GitHub gives every workflow run a signed ID token that says "I am repo
+   `OWNER/REPO`, branch `main`".
+2. Google's Security Token Service checks GitHub's signature and our rules.
+3. If they match, it returns a short-lived Google token (about an hour) for
+   the `deployer` service account, and the workflow deploys with it.
+
+Commands are for Windows cmd. Type each `set` line separately (pasting them
+all as one line puts everything into the first variable).
+
+```bat
+set PROJECT=YOUR_PROJECT_ID
+set PROJECT_NUMBER=YOUR_PROJECT_NUMBER
+set REPO=YOUR_GITHUB_USER/swasthya-bima-buddy
+set DEPLOYER_SA=deployer@%PROJECT%.iam.gserviceaccount.com
+set RUNTIME_SA=bima-buddy-sa@%PROJECT%.iam.gserviceaccount.com
+set COMPUTE_SA=%PROJECT_NUMBER%-compute@developer.gserviceaccount.com
+```
+
+**3a. Create the deployer service account,** the identity GitHub Actions
+acts as. It is separate from the runtime account: one deploys, the other runs
+the app.
+
+```bat
+gcloud iam service-accounts create deployer --display-name "GitHub Actions deployer" --project %PROJECT%
+```
+
+**3b. Let it deploy from source.**
+
+```bat
+for %r in (roles/run.sourceDeveloper roles/serviceusage.serviceUsageConsumer) do gcloud projects add-iam-policy-binding %PROJECT% --member serviceAccount:%DEPLOYER_SA% --role %r --condition=None --format=none
+```
+
+| Role | Why |
+|---|---|
+| `roles/run.sourceDeveloper` | upload the source, start a Cloud Build, create or update the Cloud Run service |
+| `roles/serviceusage.serviceUsageConsumer` | use the project's enabled APIs |
+
+It deliberately has no `run.admin`, so it cannot change who may call the
+service. `deploy.sh` still passes `--no-allow-unauthenticated`; for the
+deployer gcloud only prints a warning there, and the service stays private.
+
+**3c. Let it "act as" the two accounts a deploy uses.**
+
+```bat
+for %s in (%RUNTIME_SA% %COMPUTE_SA%) do gcloud iam service-accounts add-iam-policy-binding %s --member serviceAccount:%DEPLOYER_SA% --role roles/iam.serviceAccountUser --project %PROJECT% --format=none
+```
+
+A deploy says "run the service as `bima-buddy-sa`" and "build as the compute
+account". Google checks that whoever says so may use those accounts:
+`roles/iam.serviceAccountUser` on each one, and only on those two.
+
+**3d. Create the identity pool,** a container in your project for identities
+from outside Google (here, GitHub workflows).
+
+```bat
+gcloud iam workload-identity-pools create gh-pool --location global --display-name "GitHub Actions" --project %PROJECT%
+```
+
+**3e. Create the provider:** trust GitHub's tokens, but only from this repo.
+
+```bat
+gcloud iam workload-identity-pools providers create-oidc gh-provider --location global --workload-identity-pool gh-pool --display-name "GitHub" --issuer-uri "https://token.actions.githubusercontent.com" --attribute-mapping "google.subject=assertion.sub,attribute.repository=assertion.repository" --attribute-condition "assertion.repository=='%REPO%'" --project %PROJECT%
+```
+
+- `--issuer-uri`: GitHub's token issuer; Google fetches its public keys to
+  check signatures.
+- `--attribute-mapping`: copies fields from GitHub's token into Google
+  attributes. `assertion.repository` is the `OWNER/REPO` claim.
+- `--attribute-condition`: tokens from any other repository are rejected,
+  even another repository of the same owner.
+
+**Tighten it to the `main` branch.** Only `main` deploys, so reject tokens
+from every other branch too:
+
+```bat
+gcloud iam workload-identity-pools providers update-oidc gh-provider --location global --workload-identity-pool gh-pool --attribute-condition "assertion.repository=='%REPO%' && assertion.ref=='refs/heads/main'" --project %PROJECT%
+```
+
+`assertion.ref` is the branch in GitHub's token. A workflow on any other
+branch, or on a pull request, can no longer get a Google token at all.
+
+**3f. Let workflows from this repo use the deployer account.**
+
+```bat
+gcloud iam service-accounts add-iam-policy-binding %DEPLOYER_SA% --role roles/iam.workloadIdentityUser --member "principalSet://iam.googleapis.com/projects/%PROJECT_NUMBER%/locations/global/workloadIdentityPools/gh-pool/attribute.repository/%REPO%" --project %PROJECT% --format=none
+```
+
+`principalSet://.../attribute.repository/OWNER/REPO` means "every workflow
+run from this repository". `roles/iam.workloadIdentityUser` lets them
+exchange their GitHub token for the deployer's Google token.
+
+**3g. Print the provider's full name** (needed in Step 4):
+
+```bat
+gcloud iam workload-identity-pools providers describe gh-provider --location global --workload-identity-pool gh-pool --project %PROJECT% --format="value(name)"
+```
+
+It prints
+`projects/YOUR_PROJECT_NUMBER/locations/global/workloadIdentityPools/gh-pool/providers/gh-provider`.
+A new pool can take a few minutes before it accepts tokens.
+
+### Step 4: GitHub Actions
+
+The workflow is `.github/workflows/deploy.yml`:
+
+| Part | What it does |
+|---|---|
+| `on: push (main)`, `pull_request`, `workflow_dispatch` | runs on every push to `main`, on pull requests, and from a "Run workflow" button |
+| `permissions: contents: read, id-token: write` | the workflow may read the code and ask GitHub for the signed ID token used by WIF; nothing else |
+| `concurrency` | two deploys of the same branch never run at once; the newer waits |
+| job `test` | installs `requirements-dev.txt` on Python 3.12 and runs `pytest tests`. The tests make no model calls, so no Google login is needed |
+| job `deploy` | `needs: test`, so it runs only if every test passed, and only for pushes to `main` (not pull requests) |
+| `google-github-actions/auth@v3` | the WIF login from Step 3 |
+| `google-github-actions/setup-gcloud@v3` | installs gcloud, already logged in |
+| `bash deploy.sh` | the same script as the deploy by hand in Step 2 |
+
+**4a. Add three repository variables.** On GitHub, open the repository, then
+**Settings > Secrets and variables > Actions > Variables tab > New
+repository variable**:
+
+| Name | Value |
+|---|---|
+| `GCP_PROJECT` | your project ID |
+| `WIF_PROVIDER` | the full name printed in 3g |
+| `DEPLOYER_SA` | `deployer@YOUR_PROJECT_ID.iam.gserviceaccount.com` |
+
+These are variables, not secrets: none of them is a password. They only say
+*which* project and accounts to use. Access is controlled by the WIF rules in
+Step 3, which accept only this repository.
+
+On a public repository anyone can read the Actions logs, so the project ID,
+service account emails and service URL appear there. They are identifiers,
+not credentials: the service is private (`403` without IAM access), and only
+a workflow run from this repository's `main` branch can get a Google token.
+No key file exists that could leak.
+
+**4b. Push.** Every push to `main` now runs the tests and, if they pass,
+deploys:
+
+```bash
+git add .
+git commit -m "Add GitHub Actions workflow"
+git push
+```
+
+**4c. Watch it.** Open the **Actions** tab on GitHub. The run shows two jobs,
+`test` then `deploy`; click one to see each step's log. When `deploy`
+finishes, test the new revision through the proxy as in Step 2.
