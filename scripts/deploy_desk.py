@@ -14,6 +14,12 @@ bima-claims-desk: the script looks it up and writes its ID into
 desk_runtime/deployment_metadata.json, so a fresh checkout (GitHub Actions)
 updates it too, and the Gemini Enterprise registration keeps working.
 
+Agent Runtime refuses an update while another one is still running
+("Cannot update ReasoningEngine ... not in ACTIVE state. Current state:
+UPDATING"). So the script waits until the agent has no running operation
+before deploying, and with --ci, if the deploy still fails, waits again and
+retries once.
+
 Run from the project root:
     python scripts/deploy_desk.py               copy + deploy (5 to 10 minutes)
     python scripts/deploy_desk.py --ci          the same, but only update: never create a second agent
@@ -27,6 +33,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -59,24 +66,45 @@ def gcloud_project() -> str:
     return os.getenv("GCP_PROJECT") or _gcloud("config", "get-value", "project")
 
 
-def find_desk(project: str) -> str | None:
-    """Resource name of the Agent Runtime agent named SERVICE_NAME, or None."""
-    query = urllib.parse.urlencode({"filter": f'display_name="{SERVICE_NAME}"'})
-    url = (f"https://{REGION}-aiplatform.googleapis.com/v1/projects/{project}"
-           f"/locations/{REGION}/reasoningEngines?{query}")
-    request = urllib.request.Request(url, headers={
+def _get(path: str, project: str) -> dict:
+    """GET on the Agent Platform API (v1beta1), with the gcloud login."""
+    request = urllib.request.Request(f"https://{REGION}-aiplatform.googleapis.com/v1beta1/{path}", headers={
         "Authorization": f"Bearer {_gcloud('auth', 'print-access-token')}",
         "x-goog-user-project": project,
     })
     with urllib.request.urlopen(request, timeout=60) as response:
-        engines = json.load(response).get("reasoningEngines", [])
+        return json.load(response)
+
+
+def find_desk(project: str) -> str | None:
+    """Resource name of the Agent Runtime agent named SERVICE_NAME, or None."""
+    query = urllib.parse.urlencode({"filter": f'display_name="{SERVICE_NAME}"'})
+    engines = _get(f"projects/{project}/locations/{REGION}/reasoningEngines?{query}", project)
+    engines = engines.get("reasoningEngines", [])
     return engines[0]["name"] if engines else None
+
+
+def wait_until_idle(name: str, project: str, timeout_s: int = 1200) -> None:
+    """Waits while an update of the agent is still running (Agent Runtime refuses a second one)."""
+    deadline = time.time() + timeout_s
+    while True:
+        operations = _get(f"{name}/operations?pageSize=10", project).get("operations", [])
+        running = [o["name"].rsplit("/", 1)[-1] for o in operations if not o.get("done")]
+        if not running:
+            return
+        if time.time() > deadline:
+            sys.exit(f"The agent is still updating after {timeout_s} s (operations {running}).")
+        print(f"waiting: an earlier update is still running ({', '.join(running)})", flush=True)
+        time.sleep(30)
 
 
 def remember_desk(name: str) -> None:
     """Writes the agent's ID where agents-cli looks for it, so deploy updates it."""
     path = DESK / "deployment_metadata.json"
     metadata = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    # agents-cli keeps a claim on an update it could not follow to the end;
+    # once the agent is idle again (wait_until_idle), that claim is stale.
+    metadata.pop("pending_operation", None)
     metadata.update({"remote_agent_runtime_id": name, "deployment_target": "agent_runtime",
                      "is_a2a": True, "language": "python", "agent_directory": "app", "app_name": "app"})
     path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
@@ -100,8 +128,9 @@ def main() -> None:
     project = gcloud_project()
     existing = find_desk(project)
     if existing:
+        wait_until_idle(existing, project)
         remember_desk(existing)
-        print(f"updating {existing}")
+        print(f"updating {existing}", flush=True)
     elif args.ci:
         sys.exit(f"No Agent Runtime agent named {SERVICE_NAME} in {project}: deploy once by hand first.")
     command = [
@@ -116,8 +145,15 @@ def main() -> None:
     ]
     if args.ci:
         command.append("--update-only")
-    print("running:", " ".join(command[1:]))
-    sys.exit(subprocess.call(command, cwd=DESK))
+    print("running:", " ".join(command[1:]), flush=True)
+    code = subprocess.call(command, cwd=DESK)
+    if code and args.ci and existing:
+        print("deploy failed; waiting until the agent is idle, then one retry", flush=True)
+        time.sleep(30)
+        wait_until_idle(existing, project)
+        remember_desk(existing)
+        code = subprocess.call(command, cwd=DESK)
+    sys.exit(code)
 
 
 if __name__ == "__main__":
