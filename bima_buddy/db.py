@@ -230,7 +230,8 @@ async def insert_handoff(handoff: dict) -> tuple[str, bool]:
 
     Returns:
         (ticket number such as "HO-501", True if new / False if an open
-        ticket for this conversation and reason already existed).
+        ticket for this conversation and reason already existed; then a new
+        callback number replaces the old one).
     """
     conn = await connect()
     try:
@@ -239,8 +240,11 @@ async def insert_handoff(handoff: dict) -> tuple[str, bool]:
             INSERT INTO handoffs (session_id, user_id, reason, priority, language,
                                   callback_phone, summary, context)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
-            ON CONFLICT (session_id, reason) WHERE status <> 'closed' DO NOTHING
-            RETURNING id
+            ON CONFLICT (session_id, reason) WHERE status <> 'closed'
+            -- the same request again: keep the ticket, take a corrected phone number
+            DO UPDATE SET callback_phone = COALESCE(EXCLUDED.callback_phone, handoffs.callback_phone),
+                          updated_at = now()
+            RETURNING id, (xmax = 0) AS inserted
             """,
             handoff["session_id"],
             handoff["user_id"],
@@ -251,14 +255,7 @@ async def insert_handoff(handoff: dict) -> tuple[str, bool]:
             handoff["summary"],
             json.dumps(handoff.get("context") or {}, ensure_ascii=False),
         )
-        if row is not None:
-            return handoff_ref(row["id"]), True
-        row = await conn.fetchrow(
-            "SELECT id FROM handoffs WHERE session_id = $1 AND reason = $2 AND status <> 'closed'",
-            handoff["session_id"],
-            handoff["reason"],
-        )
-        return handoff_ref(row["id"]), False
+        return handoff_ref(row["id"]), row["inserted"]
     finally:
         await conn.close()
 

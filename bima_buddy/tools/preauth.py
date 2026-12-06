@@ -58,6 +58,21 @@ def rupees(amount) -> str | None:
     return "₹" + ",".join(groups + [tail])
 
 
+# Used only when the room-rent limit is not known; the read-back says so.
+ASSUMED_LIMIT_PCT = 1.0
+
+
+def _limit_text(pct: float, cap: float, sum_insured: int, known: bool) -> str:
+    """The room-rent limit the family share was worked out with, in words."""
+    limits = []
+    if pct > 0:
+        limits.append(f"{pct:g}% of sum insured ({rupees(sum_insured * pct / 100)} per day)")
+    if cap > 0:
+        limits.append(f"cap {rupees(cap)} per day")
+    text = " or ".join(limits) if limits else "no room-rent limit"
+    return text if known else text + ", assumed: not checked in the policy wording"
+
+
 def _whole_rupees(value) -> int | None:
     try:
         number = round(float(value))
@@ -77,7 +92,7 @@ def prepare_preauth(
     admission_date: str = "",
     room_type: str = "",
     treating_doctor: str = "",
-    room_rent_limit_pct_of_si: float = 1.0,
+    room_rent_limit_pct_of_si: float = -1.0,
     room_rent_cap_per_day: float = 0.0,
     copay_pct: float = 0.0,
 ) -> dict:
@@ -103,7 +118,9 @@ def prepare_preauth(
         room_type: For example "single private", "twin sharing", "general ward".
         treating_doctor: The treating doctor's name, if the family knows it.
         room_rent_limit_pct_of_si: Room-rent limit per day as % of sum insured,
-            if the Policy Expert gave one (default 1.0).
+            from the Policy Expert. Pass 0 if the policy has NO room-rent limit.
+            Leave out (-1) if not known: 1% is then assumed, and the read-back
+            says it is an assumption.
         room_rent_cap_per_day: Fixed room-rent cap per day in rupees, if any.
         copay_pct: Co-pay percentage, if the policy has one.
 
@@ -169,6 +186,8 @@ def prepare_preauth(
     # the hospital's estimate besides the room is treated as linked to the room
     # category (proportionate deduction), so the share errs on the high side.
     sum_insured = card.get("sum_insured_rupees")
+    limit_known = room_rent_limit_pct_of_si >= 0
+    limit_pct = room_rent_limit_pct_of_si if limit_known else ASSUMED_LIMIT_PCT
     estimate = {}
     if sum_insured:
         estimate = estimate_out_of_pocket(
@@ -176,12 +195,14 @@ def prepare_preauth(
             room_rent_actual_per_day=rent,
             days=days,
             associated_charges=total - rent * days,
-            room_rent_limit_pct_of_si=room_rent_limit_pct_of_si,
+            room_rent_limit_pct_of_si=limit_pct,
             room_rent_cap_per_day=room_rent_cap_per_day,
             copay_pct=copay_pct,
         )
         if estimate.get("status") != "success":
             estimate = {}
+        else:
+            estimate["room_rent_limit"] = _limit_text(limit_pct, room_rent_cap_per_day, sum_insured, limit_known)
 
     pending = {
         "claim_ref": claim.get("claim_ref"),
@@ -218,6 +239,7 @@ def prepare_preauth(
     }
     if pending["family_share_estimate"] is not None:
         read_back["family_share_estimate"] = f"{rupees(pending['family_share_estimate'])} (estimate only)"
+        read_back["room_rent_limit_used"] = estimate["room_rent_limit"]
     return {
         "status": "success",
         "read_back": read_back,

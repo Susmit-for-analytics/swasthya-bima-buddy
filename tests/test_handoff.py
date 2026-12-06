@@ -147,6 +147,7 @@ def test_distress_is_saved_urgent_with_the_session_context(monkeypatch):
     assert saved[0]["callback_phone"] == "9830012345"
     assert saved[0]["context"]["ecard"]["policy_number"] == "SMP71234567"
     assert saved[0]["context"]["claims"] == ["CLM-1001"]
+    assert result["phone_read_back"] == "9 8 3 0 0 1 2 3 4 5"  # Buddy reads it back after booking
 
 
 def test_unknown_reason_becomes_other(monkeypatch):

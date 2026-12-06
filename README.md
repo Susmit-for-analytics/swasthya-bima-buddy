@@ -104,7 +104,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 134 tests pass. They make no model calls.
+**3. Run the tests.** You should see 136 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -1342,8 +1342,8 @@ family: "pre-auth ka kya hua?"  ->  preauth_status  ->  "submitted to the TPA" /
 | 3 | Desk tools `preauth_drafts`, `review_preauth` + the card | done |
 | 4 | Unit tests | done |
 | 5 | Real run against Cloud SQL | done |
-| 6 | Voice test on Cloud Run | to do |
-| 7 | Approve or return in Gemini Enterprise | to do |
+| 6 | Voice test on Cloud Run | done |
+| 7 | Approve or return in Gemini Enterprise | done |
 
 There is no new GCP setup. The table is created on the first connection, in the same
 `bima_buddy` database, and both the voice service and the desk already
@@ -1430,7 +1430,7 @@ There are 16 tests, with no database and no model:
 - the desk card, the review actions and the refusals behave as expected;
 - both agents have the tools.
 
-All 134 tests pass.
+All 136 tests pass (2 more after the fixes from the voice test).
 
 ### Step 5: real run against Cloud SQL
 
@@ -1466,7 +1466,37 @@ live link, attach a sample card, and on the call:
 3. Listen to the read-back and the share, then say "haan, bhej dijiye".
    Buddy should say a PA number.
 
-**Result:** (to do)
+**Result (6 Dec 2026, Hindi/Hinglish, one call).** From the adk web session export:
+
+| Caller said | Buddy did |
+|---|---|
+| "कार्ड भेज दिया है। कैशलेस के लिए प्रीऑथ फॉर्म भर दीजिए।" ("I've sent the card. Please fill in the cashless pre-auth form.") | `read_ecard`, then asked one detail at a time: hospital, diagnosis, treatment and days |
+| "Apollo, Kolkata, admitted yesterday" · "TB" · "medical management, single private 6000 per day, four days" · "estimate 1.5 lakh" | asked `policy_expert` about the room-rent limit, then `prepare_preauth` (admission date 2026-12-05 worked out from "yesterday") |
+| (read-back) | "Patient Ramesh Kumar Das ... policy number ke aakhri chaar ank 4567 ... estimate 1 lakh 50 thousand ... family ka share lagbhag 25,000. Kya main yeh cashless request hospital ke insurance desk ko bhej doon? Haan ya na?" |
+| "हां, एक मिनट। इसमें टीबी का ट्रीटमेंट होगा, यह आप रीकन्फर्म कर सकते हैं?" ("Yes, one minute. Will TB treatment be covered here? Can you reconfirm?") | **did not save** (that "haan" was not a yes to sending). It said the holding line, asked `policy_expert`, and got: TB covered, 30-day initial waiting period, 36 months if pre-existing (clause 4.1(a)). Then it asked again |
+| "हां, भेज दीजिए।" ("Yes, send it.") | `save_preauth_draft` → **PA-2002**: "P A, do shunya shunya do ... final decision insurer ka hi hoga" |
+| (after the desk returned it) "Hamare pre-auth request ka status kya hai?" ("What is the status of our pre-auth request?") | `preauth_status` → "wapas aa gayi hai ... doctor ka admission note missing hai" |
+
+**Found, and fixed:**
+- **Wrong family share.** The Policy Expert said Care Supreme has *no*
+  room-rent limit, but Buddy did not pass that on. The draft used the
+  default 1% of sum insured and showed ₹25,000 instead of ₹0. Fixed:
+  - "no limit" is now passed as 0, and the prompt says so.
+  - The read-back and the desk card say which limit the share used
+    (`room_rent_limit_used`).
+  - A limit Buddy did not get from the policy is marked "assumed: not
+    checked in the policy wording", and the desk is told to check it.
+- **Callback number not read back.** Buddy booked HO-506 with `7799999991`
+  for "7 … 7 999999991" without reading it back. Fixed:
+  - The tool result now carries `phone_read_back`, and Buddy reads it back
+    after booking.
+  - A corrected number, sent with the same reason, updates the same ticket
+    (`ON CONFLICT ... DO UPDATE`). Checked on Cloud SQL: HO-507 took the
+    corrected number, and an empty number kept the old one.
+- **Wrong priority.** "Missing doctor's note, please call me" was booked as
+  `distress` (urgent). The prompt now keeps `distress` for crying, panic,
+  anger or an emergency happening now. Missing papers count as
+  `asked_for_human`.
 
 ### Step 7: approve or return in Gemini Enterprise
 
@@ -1477,7 +1507,24 @@ In the GE app, ask the Claims Desk:
 2. "Return PA-xxxx, I'm Officer A. Sen: doctor's admission note missing".
 3. Back on the call, ask "pre-auth ka kya hua?": Buddy should read the note.
 
-**Result:** (to do)
+**Result (6 Dec 2026, exported from the Gemini Enterprise chat):** "Show
+pending pre-auth drafts" gave the card for **PA-2002**:
+- Care Supreme · SMP71234567 · SI ₹5,00,000
+- Apollo, Kolkata · admitted 05 Dec 2026 · no claim linked
+- TB · Medical Management
+- Single Private AC Room, ₹6,000/day (eligible ₹5,000) · 4 days
+- ₹1,50,000 · family share about ₹25,000
+- family said "haan, bhej dijiye"
+
+Its "Check before approving" points:
+- room above the eligible rent;
+- treating doctor missing, admission note needed;
+- confirm any waiting period for TB.
+
+Then "Return PA-2002, I'm Officer A. Sen: doctor's admission note missing"
+gave "PA-2002 has been moved from **draft** to **returned**". Buddy read that
+note to the family on the call (step 6). The ₹25,000 share on this card is
+the bug fixed above: with "no room-rent limit" it is ₹0.
 
 ## Run it in Docker
 

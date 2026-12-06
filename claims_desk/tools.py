@@ -136,6 +136,7 @@ async def preauth_drafts(status: str = "draft", limit: int = 10) -> dict:
         insurer, plan, policy_number, sum_insured, hospital, admission_date,
         diagnosis, treatment, treating_doctor, room, expected_days,
         hospital_estimate, family_share_estimate, eligible_room_rent_per_day,
+        room_rent_limit,
         claim_ref, family_said, prepared_at, reviewed_by, review_note}, ...]}
         or {"status": "error", "error_message": str}.
     """
@@ -167,6 +168,7 @@ async def preauth_drafts(status: str = "draft", limit: int = 10) -> dict:
                 "hospital_estimate": _rupees(d["hospital_estimate"]),
                 "family_share_estimate": _rupees(d["family_share_estimate"]),
                 "eligible_room_rent_per_day": _rupees(estimate.get("eligible_room_rent_per_day")),
+                "room_rent_limit": estimate.get("room_rent_limit"),
                 "claim_ref": d["claim_ref"],
                 "family_said": d["caller_said"],
                 "prepared_at": d["created_at"].astimezone(IST).strftime("%d %b %Y %H:%M IST"),

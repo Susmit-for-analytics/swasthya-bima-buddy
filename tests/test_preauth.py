@@ -92,6 +92,21 @@ def test_prepare_works_out_the_family_share_with_the_estimator():
     assert result["read_back"]["policy_number_ending_in"] == "4567"
 
 
+def test_no_room_rent_limit_means_no_deduction():
+    # Seen on Cloud Run: the Policy Expert said Care Supreme has no room-rent
+    # limit, but the draft used the default 1% and showed a ₹25,000 share.
+    ctx = _Ctx()
+    result = _prepare(ctx, room_rent_limit_pct_of_si=0)
+    assert ctx.state["pending_preauth"]["family_share_estimate"] == 0
+    assert result["read_back"]["room_rent_limit_used"] == "no room-rent limit"
+
+
+def test_an_unknown_limit_is_said_to_be_assumed():
+    result = _prepare(_Ctx())  # limit left out
+    assert result["read_back"]["room_rent_limit_used"] == (
+        "1% of sum insured (₹5,000 per day), assumed: not checked in the policy wording")
+
+
 # --- the spoken-yes guard ------------------------------------------------------------
 
 

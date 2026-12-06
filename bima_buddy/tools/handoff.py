@@ -81,12 +81,13 @@ async def request_human_callback(
         summary: 1 to 2 sentences in English for the officer: who is admitted
             where, what the family needs, and what you could not resolve.
         language: The caller's language: Hindi, Bengali, English or Hinglish.
-        callback_phone: The 10-digit mobile number to call back, after reading
-            it back digit by digit. Empty if the caller did not give one.
+        callback_phone: The 10-digit mobile number to call back. Empty if the
+            caller did not give one. Calling again with the same reason and a
+            corrected number updates the number on the same ticket.
 
     Returns:
         {"status": "success", "ticket": "HO-501", "priority": str,
-        "already_requested": bool} or
+        "already_requested": bool, "phone_read_back": str} or
         {"status": "error", "error_message": str, "ask_caller": str}.
     """
     reason = reason if reason in PRIORITY else "other"
@@ -141,8 +142,12 @@ async def request_human_callback(
         "ticket": ticket,
         "priority": PRIORITY[reason],
         "already_requested": not new,
+        "phone_read_back": " ".join(phone) if phone else "",
         "say": (
             "Tell the caller a claims officer will call them back soon, and the "
-            "ticket number slowly. Do not promise a time or an outcome."
+            "ticket number slowly. Do not promise a time or an outcome. Then read "
+            "phone_read_back digit by digit and ask if it is right; if the caller "
+            "corrects it, call request_human_callback again with the same reason "
+            "and the corrected number."
         ),
     }
