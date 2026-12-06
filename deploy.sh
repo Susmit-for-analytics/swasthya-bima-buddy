@@ -25,7 +25,8 @@ echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 
 # --source .                  build from this folder with our Dockerfile
 # --service-account           run as bima-buddy-sa (only the roles it needs)
-# --no-allow-unauthenticated  private: callers need an IAM identity
+# (no access flag)            a deploy keeps the service's current access: public
+#                             for the judging week, set once by hand (README)
 # --timeout 3600              a voice call is one long WebSocket request;
 #                             the default 5 minutes would cut it (max 60)
 # --session-affinity          keep a caller on the same instance, since
@@ -40,7 +41,6 @@ gcloud run deploy "${SERVICE}" \
   --project "${PROJECT}" \
   --region "${REGION}" \
   --service-account "${RUNTIME_SA}" \
-  --no-allow-unauthenticated \
   --timeout 3600 \
   --session-affinity \
   --memory 2Gi \

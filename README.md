@@ -28,6 +28,8 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 9. [Deploy to Cloud Run](#deploy-to-cloud-run)
 10. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
 11. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
+12. [Live link for judges](#live-link-for-judges)
+13. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
 
 ## Files
 
@@ -50,6 +52,7 @@ claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
 desk_runtime/           deploy folder for Agent Runtime (Dockerfile, manifest, FastAPI app)
 tests/                  checks that run without calling any model
+  manual/bargein_log.csv  the barge-in trials, filled in by hand
 conftest.py             lets pytest import bima_buddy and claims_desk
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
@@ -58,6 +61,7 @@ scripts/
   handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
   deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
   load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
+  bargein_summary.py    turns the manual barge-in log into the results table
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -96,7 +100,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 109 tests pass. They make no model calls.
+**3. Run the tests.** You should see 112 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -1514,7 +1518,7 @@ The flags in `deploy.sh`:
 |---|---|
 | `--source .` | build from this folder using our `Dockerfile` |
 | `--service-account bima-buddy-sa@...` | run as the Step 1 account, with only its four roles |
-| `--no-allow-unauthenticated` | private service: every request needs an IAM identity |
+| (no access flag) | a deploy keeps the service's current access: private until 6 Dec 2026, public for the judging week (see [Live link for judges](#live-link-for-judges)) |
 | `--timeout 3600` | a voice call is one long WebSocket request; the 5-minute default would cut it (60 min is the maximum) |
 | `--session-affinity` | keep a caller on the same instance, because sessions are in memory for now |
 | `--memory 2Gi --cpu 2` | room for audio streaming and the ADK server |
@@ -1610,8 +1614,8 @@ for %r in (roles/run.sourceDeveloper roles/serviceusage.serviceUsageConsumer) do
 | `roles/serviceusage.serviceUsageConsumer` | use the project's enabled APIs |
 
 It deliberately has no `run.admin`, so it cannot change who may call the
-service. `deploy.sh` still passes `--no-allow-unauthenticated`; for the
-deployer gcloud only prints a warning there, and the service stays private.
+service. `deploy.sh` passes no access flag, so a deploy from GitHub never
+changes who may call the service.
 
 **3c. Let it "act as" the two accounts a deploy uses.**
 
@@ -1704,8 +1708,7 @@ Step 3, which accept only this repository.
 
 On a public repository anyone can read the Actions logs, so the project ID,
 service account emails and service URL appear there. They are identifiers,
-not credentials: the service is private (`403` without IAM access), and only
-a workflow run from this repository's `main` branch can get a Google token.
+not credentials, and only a workflow run from this repository's `main` branch can get a Google token.
 No key file exists that could leak.
 
 **4b. Push.** Every push to `main` now runs the tests and, if they pass,
@@ -2159,3 +2162,105 @@ resource, so it picks up the new version without re-publishing.
 
 Each answer ended with its "What to do:" line and the "Data: ... synthetic
 demo history" line.
+
+## Live link for judges
+
+**What:** the voice agent's Cloud Run URL is public for the judging week, so
+anyone can open it and call Buddy without a Google Cloud login:
+
+```
+https://SERVICE_URL/dev-ui/   (choose bima_buddy, attach an e-card with the paperclip, press the call button)
+```
+
+**Why:** the submission asks for a live working URL. Until 6 Dec 2026 the
+service was private (`gcloud run services proxy` for testing).
+
+**How (one-time, by hand):**
+
+```bash
+gcloud run services add-iam-policy-binding bima-buddy --region us-central1 --member=allUsers --role=roles/run.invoker
+```
+
+`deploy.sh` passes no access flag, so deploys from GitHub keep it public.
+To close it again after judging:
+
+```bash
+gcloud run services remove-iam-policy-binding bima-buddy --region us-central1 --member=allUsers --role=roles/run.invoker
+```
+
+**Cost guard:** a public voice link means anyone can start Gemini Live calls
+on our bill, so:
+
+| Guard | Setting |
+|---|---|
+| Budget alert | Cloud Billing budget on this project only: ₹7,000 from 6 Dec to 31 Dec 2026, e-mail at **60%** (₹4,200), 90% and 100% of spend. It counts usage *before* credits, so it warns while the credits are being used up, not only when cash is charged |
+| Instances | `--max-instances 5`, `--concurrency 20`: at most 100 calls at once |
+| Call length | `--timeout 3600`: a call ends after 60 minutes |
+| Claims desk | not exposed: the desk and its Insights run on Agent Runtime, reachable only through Gemini Enterprise with a Google sign-in |
+
+```bash
+gcloud billing budgets create --billing-account=BILLING_ACCOUNT_ID --display-name="bima-buddy from 6 Dec (7k INR)" --budget-amount=7000INR --start-date=2026-12-06 --end-date=2026-12-31 --filter-projects=projects/PROJECT_ID --credit-types-treatment=exclude-all-credits --threshold-rule=percent=0.6 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
+```
+
+A budget alert sends e-mail; it does not stop the service. If the 60% mail
+arrives, close the link with the command above.
+
+(A budget with a custom date range cannot also have a forecast-based alert:
+the API refuses it with `INVALID_ARGUMENT`.)
+
+**Result:** `GET /list-apps` on the public URL returns `200 ["bima_buddy"]`
+with no login.
+
+## Barge-in in a noisy ward (Hindi, Bengali)
+
+**What:** a measured test of interrupting Buddy mid-answer, in Hindi and
+Bengali, in quiet and with hospital-ward noise, plus noise alone to catch
+false interruptions. The shortlist feedback asked for exactly this: *"test
+Hindi and Bengali barge-in in noisy hospital ward conditions"*.
+
+**Why it matters:** a family member in a ward talks over announcements,
+monitors and other people. Buddy must stop when *they* speak (barge-in), and
+must not stop for background noise (false barge-in).
+
+**Setup.** Gemini 3.8 Live does the voice activity detection (automatic VAD,
+default settings: `adk web` does not expose VAD settings); the browser adds
+its own echo cancellation and noise suppression. Test on the public Cloud
+Run URL, laptop speakers and built-in microphone (no headphones, like a
+phone held in a ward).
+
+| Condition | What plays | What the tester does |
+|---|---|---|
+| `quiet` | nothing | interrupts with the phrase below |
+| `ward_noise` | a hospital-ward ambience recording from a phone 30 to 50 cm from the laptop, about normal-conversation loudness | interrupts with the phrase below, over the noise |
+| `noise_only` | the ambience, plus a 3-second burst (a loud voice, an announcement, a trolley) while Buddy speaks | says nothing |
+
+**Each trial:**
+1. Attach a sample e-card, start the call.
+2. Ask a question with a long answer:
+   - Hindi: *"Mujhe cashless aur reimbursement claim ka poora process detail mein samjhaiye."*
+   - Bengali: *"Cashless ar reimbursement claim er puro process ta bistarito bujhiye bolun."*
+3. About 3 seconds into Buddy's answer, interrupt (or, for `noise_only`, play the burst):
+   - Hindi: *"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?"*
+   - Bengali: *"Ektu thamun! Private room chhoy hajar taka, amader koto dite hobe?"*
+4. Fill the row in `tests/manual/bargein_log.csv`:
+
+| Column | Fill in |
+|---|---|
+| `buddy_stopped` | yes / no: Buddy stopped talking. For `noise_only`, yes means a false barge-in |
+| `stop_time_s` | seconds from the start of your interruption until Buddy went quiet |
+| `understood` | yes if Buddy then took up the room-rent question (asks for days and charges, or estimates) |
+| `reply_latency_s` | seconds from the end of your interruption to Buddy's first word |
+| `notes` | anything odd: cut itself off, mixed languages, heard the noise as words |
+
+Record the screen with sound (Windows: Win + Alt + R) and read the two times
+from the recording afterwards; the recording is also demo footage.
+
+5 trials × 3 conditions × 2 languages = 30 trials, about 30 to 40 minutes.
+
+```bash
+python scripts/bargein_summary.py
+```
+
+prints the table below as Markdown.
+
+**Result:** (to do: the tester's trials)
