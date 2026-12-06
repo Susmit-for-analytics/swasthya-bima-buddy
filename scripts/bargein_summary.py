@@ -2,8 +2,8 @@
 
 Each row is one trial on the live voice agent: Buddy is mid-answer, then
 either the caller interrupts (conditions "quiet" and "ward_noise") or only a
-burst of ward noise plays and nobody speaks ("noise_only"). The person
-testing fills in:
+burst of ward noise plays and nobody speaks ("noise_only").
+scripts/bargein_from_logs.py fills these columns from the voice trace:
     buddy_stopped     yes / no: Buddy stopped talking
     stop_time_s       seconds from the start of the interruption to silence
     understood        yes / no: Buddy then answered the new question

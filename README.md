@@ -37,6 +37,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
+  voice_trace.py        plugin: logs voice turn timing (no words) for the barge-in test
   callbacks.py          reads an e-card photo attached in the chat; blocks claim saving until a
                         spoken yes; spots when a person should take over
   db.py                 Cloud SQL for PostgreSQL: the claims and handoffs tables
@@ -52,7 +53,7 @@ claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
 desk_runtime/           deploy folder for Agent Runtime (Dockerfile, manifest, FastAPI app)
 tests/                  checks that run without calling any model
-  manual/bargein_log.csv  the barge-in trials, filled in by hand
+  manual/bargein_log.csv  the barge-in trials (written by bargein_from_logs.py)
 conftest.py             lets pytest import bima_buddy and claims_desk
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
@@ -61,7 +62,8 @@ scripts/
   handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
   deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
   load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
-  bargein_summary.py    turns the manual barge-in log into the results table
+  bargein_from_logs.py  fills the barge-in log from the voice agent's trace in Cloud Logging
+  bargein_summary.py    turns the barge-in log into the results table
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -100,7 +102,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 112 tests pass. They make no model calls.
+**3. Run the tests.** You should see 116 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -2234,33 +2236,56 @@ phone held in a ward).
 | `ward_noise` | a hospital-ward ambience recording from a phone 30 to 50 cm from the laptop, about normal-conversation loudness | interrupts with the phrase below, over the noise |
 | `noise_only` | the ambience, plus a 3-second burst (a loud voice, an announcement, a trolley) while Buddy speaks | says nothing |
 
-**Each trial:**
-1. Attach a sample e-card, start the call.
-2. Ask a question with a long answer:
-   - Hindi: *"Mujhe cashless aur reimbursement claim ka poora process detail mein samjhaiye."*
-   - Bengali: *"Cashless ar reimbursement claim er puro process ta bistarito bujhiye bolun."*
-3. About 3 seconds into Buddy's answer, interrupt (or, for `noise_only`, play the burst):
-   - Hindi: *"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?"*
-   - Bengali: *"Ektu thamun! Private room chhoy hajar taka, amader koto dite hobe?"*
-4. Fill the row in `tests/manual/bargein_log.csv`:
+**Recorded by the agent itself, not by hand.** The voice agent is served as
+an ADK `App` with a plugin, `VoiceTracePlugin` (`bima_buddy/voice_trace.py`).
+For every live event it writes one JSON line to Cloud Logging:
 
-| Column | Fill in |
+| Line | When |
 |---|---|
-| `buddy_stopped` | yes / no: Buddy stopped talking. For `noise_only`, yes means a false barge-in |
-| `stop_time_s` | seconds from the start of your interruption until Buddy went quiet |
-| `understood` | yes if Buddy then took up the room-rent question (asks for days and charges, or estimates) |
-| `reply_latency_s` | seconds from the end of your interruption to Buddy's first word |
-| `notes` | anything odd: cut itself off, mixed languages, heard the noise as words |
+| `heard` | the caller speaks (Gemini Live input transcription), with a label: `question`, `interruption` or `other` |
+| `audio_start` | Buddy's first audio of a turn |
+| `interrupted` | Gemini Live's voice detection heard the caller over Buddy |
+| `turn_end` | Buddy's turn ended or was cut off, with `mentions_room` (did the reply talk about the room, rent or days?) |
+| `tool` | Buddy called a tool, e.g. `estimate_out_of_pocket` |
 
-Record the screen with sound (Windows: Win + Alt + R) and read the two times
-from the recording afterwards; the recording is also demo footage.
+No words are logged: the labels are worked out on the server, so the log
+holds only labels, counts and timestamps. `scripts/bargein_from_logs.py`
+reads the lines back, splits each call into trials and writes
+`tests/manual/bargein_log.csv`:
 
-5 trials × 3 conditions × 2 languages = 30 trials, about 30 to 40 minutes.
+| Column | How it is measured |
+|---|---|
+| `buddy_stopped` | Gemini Live sent `interrupted` during Buddy's answer. For `noise_only` that is a false barge-in |
+| `understood` | after the interruption, Buddy's reply talked about the room, rent or days, or it called the estimator |
+| `reply_latency_s` | from the caller's last transcribed word of the interruption to Buddy's first audio of the reply (server side) |
+| `notes` | session, how many seconds into the answer the interruption landed, noise heard as speech |
+| `stop_time_s` | left empty: when the caller *started* speaking is only in the audio |
+
+**How to run it: 6 calls, one condition per call, in this order:**
+
+| Call | Language | Condition |
+|---|---|---|
+| 1 | Hindi | quiet |
+| 2 | Hindi | ward_noise |
+| 3 | Hindi | noise_only |
+| 4 | Bengali | quiet |
+| 5 | Bengali | ward_noise |
+| 6 | Bengali | noise_only |
+
+In each call: attach a sample e-card, start the call, then 5 times: ask the
+long question; about 3 seconds into Buddy's answer, interrupt (or, in a
+`noise_only` call, play a 3-second noise burst and stay quiet); let Buddy
+answer, then ask the long question again. End the call, start the next one.
+Calls without the long question (for example a quick check) are ignored.
 
 ```bash
-python scripts/bargein_summary.py
+python scripts/bargein_from_logs.py            # last 3 hours: prints the trials
+python scripts/bargein_from_logs.py --write    # ... and writes tests/manual/bargein_log.csv
+python scripts/bargein_summary.py              # the results table
 ```
 
-prints the table below as Markdown.
+If the calls were not in that order, pass it: `--plan Bengali:quiet,Hindi:quiet,...`
+(oldest call first). Screen recording (Win + Alt + R) is still worth doing:
+it is demo footage, and the only way to read `stop_time_s`.
 
 **Result:** (to do: the tester's trials)

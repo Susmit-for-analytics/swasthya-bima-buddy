@@ -33,6 +33,7 @@ then select `bima_buddy` and click the call (phone) button.
 
 from google.adk.agents import LlmAgent
 from google.adk.agents.readonly_context import ReadonlyContext
+from google.adk.apps import App
 from google.adk.tools import AgentTool
 
 from .callbacks import handle_chat_upload, require_spoken_yes, watch_for_handoff
@@ -48,6 +49,7 @@ from .tools import (
     request_human_callback,
 )
 from .tools.claims import today_in_india
+from .voice_trace import VoiceTracePlugin
 
 def voice_instruction(_context: ReadonlyContext) -> str:
     """The voice prompt plus today's date in India, so the model can turn
@@ -81,3 +83,7 @@ root_agent = LlmAgent(
     # Tool results that call for a person get "handoff_suggested".
     after_tool_callback=watch_for_handoff,
 )
+
+# The App wraps the agent with plugins; adk web and main.py serve `app` when it
+# exists. VoiceTracePlugin logs turn timing (no words) for the barge-in test.
+app = App(name="bima_buddy", root_agent=root_agent, plugins=[VoiceTracePlugin()])
