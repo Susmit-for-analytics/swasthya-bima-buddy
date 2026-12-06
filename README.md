@@ -2525,4 +2525,36 @@ transcript showed:
   speaker volume. For the trials: moderate volume; on a phone the earpiece
   avoids it.
 
-**Result:** (to do: the tester's trials)
+If the calls were not one per condition, pick them by session ID (shown in
+adk web's session list) instead: `--session e3e4a2bf,9440d6c0 --plan Hindi:quiet,Hindi:quiet`.
+
+**Result so far (6 Dec 2026, 2 Hindi calls in a quiet room, 4 trials):**
+
+```bash
+python scripts/bargein_from_logs.py --since 12h --session e3e4a2bf,9440d6c0 --plan Hindi:quiet,Hindi:quiet --write
+python scripts/bargein_summary.py
+```
+
+| Trial | Buddy stopped | Understood | Reply latency | Note from the trace |
+|---|---|---|---|---|
+| T01 | no | check | 39.7 s | speech 30.4 s into the answer, not the test phrase; 7 utterances over the answer |
+| T02 | no | no | - | Buddy did not start answering this question |
+| T03 | **yes, at once (0.0 s)** | **yes** | 54.1 s | the test phrase, 7.4 s into the answer; reply waited on a policy lookup |
+| T04 | **yes** | check | **0.07 s** | speech 8.9 s into the answer, not the test phrase; 6 utterances over the answer |
+
+| Language | Condition | Trials | Buddy stopped (barge-in) | Understood the interruption | Median stop time | Median reply latency |
+|---|---|---|---|---|---|---|
+| Hindi | quiet | 4 | 2/4 (50%) | 1/2 (50%) | 0.0 s | 39.7 s |
+
+What it says:
+- When Buddy did stop, it stopped **at the same instant** the caller started
+  speaking (stop time 0.0 s), and a reply that needed no tool came 0.07 s
+  after the caller finished.
+- The long latencies (40 to 54 s) are the Policy Expert lookup, not the
+  voice model. They are from before the LOW-thinking fix above (11 to 28 s).
+- The two "no" trials are both from the first call (e3e4a2bf). In T01 the
+  speech came 30.4 s after the answer started, probably after Buddy had
+  already gone quiet, so there was nothing to stop. In T02 Buddy never
+  started answering the question.
+- Still to do: ward noise and noise-only calls, and Bengali, with the test
+  phrase about 5 times per call.

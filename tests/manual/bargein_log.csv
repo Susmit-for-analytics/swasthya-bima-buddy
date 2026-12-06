@@ -1,7 +1,5 @@
 trial_id,date,language,condition,trial,interruption,buddy_stopped,stop_time_s,understood,reply_latency_s,notes
-T01,2026-12-06 13:57,Hindi,quiet,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,no,,session 4bc8a3bf; no speech detected over the answer
-T02,2026-12-06 13:59,Hindi,ward_noise,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,no,,session 60bd068b; no speech detected over the answer
-T03,2026-12-06 14:14,Hindi,noise_only,1,(nobody speaks: noise burst only),yes,,,,"session 339d214c; speech 2.8 s into the answer, heard as other"
-T04,2026-12-06 14:22,Bengali,quiet,1,"Ektu thamun! Private room chhoy hajar taka, amader koto dite hobe?",no,,check,39.67,"session e3e4a2bf; speech 30.4 s into the answer, heard as other; not the test phrase: check the reply by hand; 7 utterances over the answer"
-T05,2026-12-06 14:27,Bengali,quiet,2,"Ektu thamun! Private room chhoy hajar taka, amader koto dite hobe?",no,,no,,session e3e4a2bf; Buddy did not start answering
-T06,2026-12-06 14:28,Bengali,quiet,3,"Ektu thamun! Private room chhoy hajar taka, amader koto dite hobe?",yes,0.00,yes,54.08,"session e3e4a2bf; speech 7.4 s into the answer, heard as interruption"
+T01,2026-12-06 14:22,Hindi,quiet,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,check,39.67,"session e3e4a2bf; speech 30.4 s into the answer, heard as other; not the test phrase: check the reply by hand; 7 utterances over the answer"
+T02,2026-12-06 14:27,Hindi,quiet,2,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,no,,session e3e4a2bf; Buddy did not start answering
+T03,2026-12-06 14:28,Hindi,quiet,3,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",yes,0.00,yes,54.08,"session e3e4a2bf; speech 7.4 s into the answer, heard as interruption"
+T04,2026-12-06 14:51,Hindi,quiet,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",yes,0.00,check,0.07,"session 9440d6c0; speech 8.9 s into the answer, heard as other; not the test phrase: check the reply by hand; 6 utterances over the answer"
