@@ -16,7 +16,7 @@ Hack2skill) · Problem statement **PS 03: Customer & Frontline Voice Agents**
 | **Live app (voice agent)** | https://bima-buddy-w5a3pcin4a-uc.a.run.app/dev-ui/?app=bima_buddy |
 | **Scan to open on a phone** | <img src="docs/qr_bima_buddy.png" width="160" alt="QR code"> |
 | **Sample e-cards to upload** | [Care Supreme](docs/sample_ecards/care_supreme_sharp.png) · [SBI Retail Health](docs/sample_ecards/sbi_retail_sharp.png) · [a blurred one (refused)](docs/sample_ecards/care_supreme_heavy_blur.png), all synthetic |
-| **Claims Desk (staff)** | Gemini Enterprise app in our Google Cloud org: see the [screenshots](#5-screenshots) |
+| **Claims Desk (staff)** | Runs in the Gemini Enterprise app of our Google Cloud project, which needs a sign-in with a Gemini Enterprise licence, so it has no public link: see the [screenshots](#5-screenshots) and the demo video |
 | **Developer setup and full build log** | [DEVELOPER_SETUP.md](DEVELOPER_SETUP.md): every step as What / Why / Result, with real outputs |
 
 ## Contents
