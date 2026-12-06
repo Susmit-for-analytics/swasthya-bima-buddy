@@ -20,6 +20,9 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("bargein_from_logs", ROOT / "scripts" / "bargein_from_logs.py")
 from_logs = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(from_logs)
+spec = importlib.util.spec_from_file_location("call_turns", ROOT / "scripts" / "call_turns.py")
+call_turns = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(call_turns)
 
 
 def test_labels_the_test_phrases_in_every_script():
@@ -114,3 +117,29 @@ def test_old_traces_without_speech_signals_still_split():
             _line("audio_start", 6.0)]
     (row,) = from_logs.to_rows(from_logs.sessions_in_order(call), [("Hindi", "quiet")])
     assert row["buddy_stopped"] == "no"  # without speech_start the trace cannot tie the stop to the caller
+
+
+def test_call_turns_splits_calls_and_finds_natural_barge_ins():
+    # Shaped like session 02c048f2 (6 Dec 2026): two calls in one session.
+    lines = [
+        _line("speech_start", 0.0, audio_offset="0.6s"), _line("heard", 3.0, script="bengali", words=9),
+        _line("speech_end", 3.0, audio_offset="3.6s"), _line("audio_start", 3.3),
+        _line("turn_end", 10.0, interrupted=False),
+        # the caller talks over Buddy; Gemini Live stops it at once
+        _line("speech_start", 12.0, audio_offset="12.6s"), _line("heard", 13.0, script="bengali", words=6),
+        _line("speech_end", 13.0, audio_offset="13.6s"), _line("tool", 13.1, name="read_ecard"),
+        _line("audio_start", 18.0), _line("speech_start", 20.0, audio_offset="20.6s"),
+        _line("turn_end", 20.0, interrupted=True), _line("interrupted", 20.0),
+        _line("heard", 22.0, script="bengali", words=5), _line("speech_end", 22.0, audio_offset="22.6s"),
+        _line("audio_start", 22.8), _line("turn_end", 30.0, interrupted=False),
+        # second call: the audio clock starts again
+        _line("speech_start", 60.0, audio_offset="0.8s"), _line("heard", 62.0, script="devanagari", words=7),
+        _line("speech_end", 62.0, audio_offset="2.8s"), _line("audio_start", 62.4),
+    ]
+    rows = call_turns.to_rows(lines)
+    assert [(r["call"], r["turn"]) for r in rows] == [(1, 1), (1, 2), (1, 3), (2, 1)]
+    first, tool_turn, barge, hindi = rows
+    assert first["barge_in"] == "no" and first["reply_s"] == "0.30"
+    assert tool_turn["tools"] == "read_ecard" and tool_turn["answer_s"] == "5.00"
+    assert (barge["barge_in"], barge["buddy_stopped"], barge["stop_s"], barge["reply_s"]) == ("yes", "yes", "0.00", "0.80")
+    assert hindi["language"] == "Hindi" and hindi["barge_in"] == "no"

@@ -1,7 +1,7 @@
 # Container for the Swasthya-Bima Buddy voice agent.
 #
 # Build:  docker build -t bima-buddy .
-# Run:    see "Run it in Docker" in README.md
+# Run:    see "Run it in Docker" in DEVELOPER_SETUP.md
 # Cloud Run builds this same file with `gcloud run deploy --source .`.
 
 

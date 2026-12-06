@@ -26,7 +26,7 @@ echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 # --source .                  build from this folder with our Dockerfile
 # --service-account           run as bima-buddy-sa (only the roles it needs)
 # (no access flag)            a deploy keeps the service's current access: public
-#                             for the judging week, set once by hand (README)
+#                             for the judging week, set once by hand (DEVELOPER_SETUP.md)
 # --timeout 3600              a voice call is one long WebSocket request;
 #                             the default 5 minutes would cut it (max 60)
 # --session-affinity          keep a caller on the same instance, since
