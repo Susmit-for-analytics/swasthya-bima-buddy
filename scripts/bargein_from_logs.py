@@ -11,15 +11,14 @@ In each call, 5 times: ask the long question, and about 3 seconds into
 Buddy's answer interrupt (or, for noise_only, play a noise burst and stay
 quiet). Calls without the long question are ignored.
 
-Per trial it reads:
-    buddy_stopped     Gemini Live sent `interrupted` during the answer
-                      (noise_only: a false barge-in)
-    understood        after the interruption, Buddy's reply talked about the
-                      room, rent or days, or it called the estimator
-    reply_latency_s   from the caller's last word of the interruption to
-                      Buddy's first audio of the reply (server side)
-stop_time_s stays empty: when the caller started speaking is only in the
-audio, not in the trace.
+Per trial it reads (all times on the server, from Gemini Live's own
+speech_start / speech_end signals):
+    buddy_stopped     Gemini Live sent `interrupted` while the caller spoke over
+                      Buddy's answer (noise_only: a false barge-in)
+    stop_time_s       from speech_start of the interruption to `interrupted`
+    understood        Buddy's reply talked about the room, rent or days, or it
+                      called the estimator
+    reply_latency_s   from speech_end of the interruption to Buddy's first audio
 
 Run from the project root:
     python scripts/bargein_from_logs.py                 last 3 hours, print the rows
@@ -82,56 +81,66 @@ def _is(line: dict, kind: str, label: str | None = None) -> bool:
 
 
 def utterances(call: list[dict]) -> list[dict]:
-    """Groups the caller's "heard" lines into utterances (one ends at finished=True)."""
-    result, current = [], None
-    for line in call:
-        if line["voice_trace"] != "heard":
-            continue
-        if current is None:
-            current = {"voice_trace": "utterance", "t": line["t"], "last_t": line["t"], "label": "other"}
-            result.append(current)
-        current["last_t"] = line["t"]
-        current["label"] = line.get("label", "other")
-        if line.get("finished"):
-            current = None
+    """The caller's utterances: from Gemini Live's speech_start / speech_end, labelled by the transcript.
+
+    The transcript ("heard") arrives with speech_end, so each utterance takes the
+    label of the first "heard" line between its start and 2 s after its end.
+    Calls traced before speech signals existed fall back to the "heard" lines alone.
+    """
+    marks = [x for x in call if x["voice_trace"] in ("speech_start", "speech_end")]
+    heard = [x for x in call if x["voice_trace"] == "heard"]
+    result = []
+    if marks:
+        for line in marks:
+            if line["voice_trace"] == "speech_start":
+                result.append({"start": line["t"], "end": None, "label": "other"})
+            elif result and result[-1]["end"] is None:
+                result[-1]["end"] = line["t"]
+        for u in result:
+            u["end"] = u["end"] if u["end"] is not None else u["start"]
+            match = next((h for h in heard if u["start"] - 0.5 <= h["t"] <= u["end"] + 2.0), None)
+            if match:
+                u["label"] = match.get("label", "other")
+    else:
+        result = [{"start": h["t"], "end": h["t"], "label": h.get("label", "other")} for h in heard]
     return result
 
 
+def _first(call: list[dict], kind: str, after: float, before: float = float("inf"), **match) -> dict | None:
+    return next((x for x in call if x["voice_trace"] == kind and after <= x["t"] < before
+                 and all(x.get(k) == v for k, v in match.items())), None)
+
+
 def trials_in_call(call: list[dict]) -> list[dict]:
-    """Splits one call into trials: each long question starts a new one."""
-    timeline = sorted([x for x in call if x["voice_trace"] != "heard"] + utterances(call), key=lambda x: x["t"])
-    trials: list[dict] = []
-    current = None
-    for item in timeline:
-        kind = item["voice_trace"]
-        if kind == "utterance" and item["label"] == "question":
-            if current is None or current["answer_start"] is not None:
-                current = {"start": item["t"], "answer_start": None, "interrupted_at": None,
-                           "interruption_at": None, "interruption_last_word": None,
-                           "reply_start": None, "understood": False, "heard_other": 0}
-                trials.append(current)
+    """One trial per long question: Buddy's answer, the next utterance over it, and Buddy's reply."""
+    spoken = utterances(call)
+    questions = [i for i, u in enumerate(spoken) if u["label"] == "question"]
+    trials = []
+    for n, qi in enumerate(questions):
+        question = spoken[qi]
+        until = spoken[questions[n + 1]]["start"] if n + 1 < len(questions) else float("inf")
+        answer = _first(call, "audio_start", question["end"] - 0.5, until)
+        trial = {"start": question["start"], "answer_start": answer["t"] if answer else None,
+                 "interrupted_at": None, "barge_start": None, "barge_end": None, "barge_label": None,
+                 "reply_start": None, "understood": False, "noise_utterances": 0}
+        trials.append(trial)
+        if not answer:
             continue
-        if current is None:
+        # The first utterance after Buddy started answering: the interruption (or the noise).
+        barge = next((u for u in spoken[qi + 1:] if u["start"] >= answer["t"] and u["start"] < until), None)
+        trial["noise_utterances"] = sum(1 for u in spoken[qi + 1:] if answer["t"] <= u["start"] < until)
+        if not barge:
             continue
-        if kind == "utterance" and item["label"] == "interruption" and current["interruption_at"] is None:
-            current["interruption_at"] = item["t"]
-            current["interruption_last_word"] = item["last_t"]
-        elif kind == "utterance":
-            current["heard_other"] += 1
-        elif kind == "audio_start":
-            if current["answer_start"] is None:
-                current["answer_start"] = item["t"]
-            elif current["interruption_at"] is not None and current["reply_start"] is None:
-                current["reply_start"] = item["t"]  # Buddy's first audio after the interruption began
-        elif kind == "interrupted" and current["answer_start"] is not None and current["interrupted_at"] is None:
-            current["interrupted_at"] = item["t"]
-        elif (kind == "turn_end" and current["interruption_at"] is not None
-              and not item.get("interrupted") and item.get("mentions_room")):
-            current["understood"] = True
-        elif kind == "tool" and item.get("name") == "estimate_out_of_pocket" and current["interruption_at"] is not None:
-            current["understood"] = True
-    for trial in trials:
-        trial["interruption_heard"] = trial["interruption_at"] is not None
+        trial |= {"barge_start": barge["start"], "barge_end": barge["end"], "barge_label": barge["label"]}
+        stop = _first(call, "interrupted", answer["t"], barge["end"] + 1.0)
+        if stop and stop["t"] >= barge["start"] - 0.5:
+            trial["interrupted_at"] = stop["t"]
+        reply = _first(call, "audio_start", barge["end"] - 0.5, until)
+        if reply:
+            trial["reply_start"] = reply["t"]
+            room = _first(call, "turn_end", reply["t"], until, interrupted=False, mentions_room=True)
+            tool = _first(call, "tool", barge["end"] - 0.5, until, name="estimate_out_of_pocket")
+            trial["understood"] = bool(room or tool)
     return trials
 
 
@@ -140,25 +149,30 @@ def to_rows(calls: list[list[dict]], plan: list[tuple[str, str]]) -> list[dict]:
     for (language, condition), call in zip(plan, calls):
         for n, trial in enumerate(trials_in_call(call), start=1):
             stopped = trial["interrupted_at"] is not None
-            latency = ""
-            if trial["reply_start"] is not None and trial["interruption_last_word"] is not None:
-                gap = trial["reply_start"] - trial["interruption_last_word"]
-                latency = f"{gap:.2f}" if gap >= 0 else ""
+            stop_time = latency = ""
+            if stopped and trial["barge_start"] is not None:
+                stop_time = f"{max(0.0, trial['interrupted_at'] - trial['barge_start']):.2f}"
+            if trial["reply_start"] is not None and trial["barge_end"] is not None:
+                latency = f"{max(0.0, trial['reply_start'] - trial['barge_end']):.2f}"
             notes = [f"session {call[0]['session'][:8]}"]
-            if stopped and trial["answer_start"] is not None:
-                notes.append(f"interrupted {trial['interrupted_at'] - trial['answer_start']:.1f} s into the answer")
-            if condition == "noise_only" and trial["heard_other"]:
-                notes.append(f"noise transcribed as speech {trial['heard_other']}x")
-            if condition != "noise_only" and not trial["interruption_heard"]:
-                notes.append("interruption not heard")
+            if trial["answer_start"] is None:
+                notes.append("Buddy did not start answering")
+            elif trial["barge_start"] is None:
+                notes.append("no speech detected over the answer")
+            else:
+                notes.append(f"speech {trial['barge_start'] - trial['answer_start']:.1f} s into the answer, "
+                             f"heard as {trial['barge_label']}")
+            if trial["noise_utterances"] > 1:
+                notes.append(f"{trial['noise_utterances']} utterances over the answer")
+            speech = condition != "noise_only"
             rows.append({
                 "date": dt.datetime.fromtimestamp(trial["start"], IST).strftime("%Y-%m-%d %H:%M"),
                 "language": language, "condition": condition, "trial": n,
-                "interruption": "(nobody speaks: noise burst only)" if condition == "noise_only" else PHRASES[language],
+                "interruption": PHRASES.get(language, "") if speech else "(nobody speaks: noise burst only)",
                 "buddy_stopped": "yes" if stopped else "no",
-                "stop_time_s": "",
-                "understood": "" if condition == "noise_only" else ("yes" if trial["understood"] else "no"),
-                "reply_latency_s": "" if condition == "noise_only" else latency,
+                "stop_time_s": stop_time if speech else "",
+                "understood": ("yes" if trial["understood"] else "no") if speech else "",
+                "reply_latency_s": latency if speech else "",
                 "notes": "; ".join(notes),
             })
     for i, row in enumerate(rows, start=1):

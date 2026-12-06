@@ -26,6 +26,25 @@ AGENTS_DIR = os.path.dirname(os.path.abspath(__file__))
 # 403 to the dev UI's scripts and to the voice WebSocket.
 ALLOW_ORIGINS = ["http://localhost:8080"]
 
+class ExplicitVadSignal:
+    """Asks Gemini Live for speech start/end signals on every voice call.
+
+    The dev UI opens /run_live without `explicit_vad_signal`; this adds it, so
+    the voice trace (bima_buddy/voice_trace.py) gets the exact moment the
+    caller starts and stops speaking. It only adds signals: Gemini Live's
+    turn-taking and barge-in behave the same.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        query = scope.get("query_string", b"")
+        if scope["type"] == "websocket" and scope["path"].endswith("/run_live") and b"explicit_vad_signal" not in query:
+            scope = dict(scope, query_string=query + (b"&" if query else b"") + b"explicit_vad_signal=true")
+        await self.app(scope, receive, send)
+
+
 app = get_fast_api_app(
     agents_dir=AGENTS_DIR,
     allow_origins=ALLOW_ORIGINS,
@@ -34,3 +53,4 @@ app = get_fast_api_app(
     web=True,
     trace_to_cloud=os.getenv("TRACE_TO_CLOUD", "false").lower() == "true",
 )
+app.add_middleware(ExplicitVadSignal)

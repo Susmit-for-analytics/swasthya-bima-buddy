@@ -102,7 +102,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 116 tests pass. They make no model calls.
+**3. Run the tests.** You should see 117 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -2242,7 +2242,8 @@ For every live event it writes one JSON line to Cloud Logging:
 
 | Line | When |
 |---|---|
-| `heard` | the caller speaks (Gemini Live input transcription), with a label: `question`, `interruption` or `other` |
+| `speech_start`, `speech_end` | Gemini Live's voice detection: the caller started / stopped speaking. These come because `main.py` turns on `explicit_vad_signal` for every call (it only adds signals; turn-taking is unchanged) |
+| `heard` | what the caller said, as a label: `question`, `interruption` or `other` (matched on word stems, since Gemini Live spells रीइंबर्समेंट / रीइम्बर्समेंट differently) |
 | `audio_start` | Buddy's first audio of a turn |
 | `interrupted` | Gemini Live's voice detection heard the caller over Buddy |
 | `turn_end` | Buddy's turn ended or was cut off, with `mentions_room` (did the reply talk about the room, rent or days?) |
@@ -2255,11 +2256,31 @@ reads the lines back, splits each call into trials and writes
 
 | Column | How it is measured |
 |---|---|
-| `buddy_stopped` | Gemini Live sent `interrupted` during Buddy's answer. For `noise_only` that is a false barge-in |
-| `understood` | after the interruption, Buddy's reply talked about the room, rent or days, or it called the estimator |
-| `reply_latency_s` | from the caller's last transcribed word of the interruption to Buddy's first audio of the reply (server side) |
-| `notes` | session, how many seconds into the answer the interruption landed, noise heard as speech |
-| `stop_time_s` | left empty: when the caller *started* speaking is only in the audio |
+| `buddy_stopped` | Gemini Live sent `interrupted` while the caller spoke over Buddy's answer. For `noise_only` that is a false barge-in |
+| `stop_time_s` | from `speech_start` of the interruption to `interrupted` |
+| `understood` | Buddy's reply talked about the room, rent or days, or it called the estimator |
+| `reply_latency_s` | from `speech_end` of the interruption to Buddy's first audio of the reply |
+| `notes` | session, how many seconds into the answer the caller spoke, what it was heard as |
+
+All times are taken on the server. The browser adds its own playback
+buffer and network time on top, so a caller hears a little later than this.
+
+**Why speech signals, not the transcript:** the first check on Cloud Run
+showed that Gemini Live sends the caller's transcript only once they have
+finished, at the moment Buddy starts the reply. Timing from the transcript
+always gave about 0 s. Gemini Live's own speech start/end signals give the
+real moments.
+
+**Checked end to end with synthetic speech** (Windows text-to-speech,
+English, streamed through `Runner.run_live` with the real app and plugin):
+the question, then the interruption ("Stop! The private room costs six
+thousand rupees a day...") 2.8 s into Buddy's answer:
+
+```
+speech_start → interrupted        0.00 s   Buddy stopped as soon as Gemini Live detected speech
+speech_end   → Buddy's reply      0.68 s
+trial: buddy_stopped=yes, understood=yes (reply about the room), heard as interruption
+```
 
 **How to run it: 6 calls, one condition per call, in this order:**
 

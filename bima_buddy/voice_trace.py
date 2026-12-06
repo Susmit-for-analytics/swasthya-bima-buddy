@@ -3,7 +3,9 @@
 An ADK plugin on the voice agent. For every live event it writes one JSON line
 to stdout, which Cloud Run sends to Cloud Logging as `jsonPayload`:
 
-    heard          the caller is speaking (Gemini Live input transcription)
+    speech_start   Gemini Live's voice detection: the caller started speaking
+    speech_end     ... and stopped (needs explicit_vad_signal, set in main.py)
+    heard          what the caller said, as a label (input transcription)
     audio_start    Buddy started speaking (first audio chunk of a turn)
     interrupted    Gemini Live's voice detection heard the caller over Buddy
     turn_end       Buddy's turn finished or was cut off
@@ -27,15 +29,17 @@ from google.adk.plugins.base_plugin import BasePlugin
 
 # The test's long question (cashless vs reimbursement), in the scripts Gemini
 # Live may write it in: Roman, Devanagari, Bengali.
+# Word stems, because Gemini Live spells the same word several ways
+# (रीइंबर्समेंट, रीइम्बर्समेंट, रिम्बर्समेंट ...).
 QUESTION_WORDS = (
-    "cashless", "reimbursement", "कैशलेस", "कैशलैस", "रीइंबर्समेंट", "रिम्बर्समेंट", "रीम्बर्समेंट",
-    "ক্যাশলেস", "রিইমবার্সমেন্ট", "রিম্বার্সমেন্ট", "রিইম্বার্সমেন্ট",
+    "cash", "reimburs", "कैश", "रीइं", "रीइम", "रिइम", "रिम्ब", "रीम्ब",
+    "ক্যাশ", "রিইম", "রিম্ব", "রীইম",
 )
 # The test's interruption ("stop! the private room is 6,000, how much do we pay?").
 INTERRUPTION_WORDS = (
-    "room", "rukiye", "thamun", "6000", "6,000", "hazaar", "hajar", "private",
-    "रूम", "रुकिए", "रुकिये", "प्राइवेट", "हज़ार", "हजार", "छह", "६०००",
-    "রুম", "থামুন", "প্রাইভেট", "হাজার", "ছয়", "৬০০০",
+    "room", "rukiye", "thamun", "6000", "6,000", "six thousand", "hazaar", "hajar", "private",
+    "रूम", "रुक", "प्राइव", "प्राईव", "हज़ार", "हजार", "छह", "६०००",
+    "রুম", "থাম", "প্রাইভ", "হাজার", "ছয়", "৬০০০",
 )
 # A reply that took up the interruption talks about the room, rent or days.
 ROOM_REPLY_WORDS = (
@@ -95,6 +99,11 @@ class VoiceTracePlugin(BasePlugin):
 
     def _trace(self, session: str, event: Event) -> None:
         t = event.timestamp
+        if event.voice_activity and event.voice_activity.voice_activity_type:
+            kind = event.voice_activity.voice_activity_type.value  # ACTIVITY_START / ACTIVITY_END
+            if kind in ("ACTIVITY_START", "ACTIVITY_END"):
+                self._log(session, "speech_start" if kind == "ACTIVITY_START" else "speech_end", t,
+                          audio_offset=event.voice_activity.audio_offset)
         if event.input_transcription and event.input_transcription.text:
             heard = self._heard.get(session, "") + event.input_transcription.text
             finished = bool(event.input_transcription.finished)
