@@ -74,7 +74,8 @@ def test_claims_desk_routes_to_the_shared_specialists():
     from claims_desk.agent import root_agent
 
     names = {getattr(t, "__name__", getattr(t, "name", None)) for t in root_agent.tools}
-    assert names == {"open_handoffs", "update_handoff", "recent_claims", "policy_expert", "estimate_out_of_pocket", "insights"}
+    assert names == {"open_handoffs", "update_handoff", "recent_claims", "preauth_drafts", "review_preauth",
+                     "policy_expert", "estimate_out_of_pocket", "insights"}
     assert root_agent.model.model == "gemini-4-hydrogen"
     agent_tool = next(t for t in root_agent.tools if getattr(t, "name", None) == "policy_expert")
     assert agent_tool.agent is policy_expert  # the same Policy Expert the voice agent uses

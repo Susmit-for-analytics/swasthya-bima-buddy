@@ -6,6 +6,8 @@ Gemini Enterprise app. It routes each request to a specialist:
 
     open_handoffs, update_handoff    the families' callback requests (Cloud SQL)
     recent_claims                    claim intimations made through Buddy (Cloud SQL)
+    preauth_drafts, review_preauth   cashless pre-auth drafts: approve (submit to
+                                     the TPA) or return to the family (Cloud SQL)
     policy_expert                    policy wordings, with the clause (Agent Search)
     estimate_out_of_pocket           deterministic money maths
     insights                         analytics for insurers over anonymised
@@ -29,14 +31,15 @@ from bima_buddy.tools import estimate_out_of_pocket
 
 from .insights import insights_agent
 from .prompts import CLAIMS_DESK_INSTRUCTION
-from .tools import open_handoffs, recent_claims, update_handoff
+from .tools import open_handoffs, preauth_drafts, recent_claims, review_preauth, update_handoff
 
 root_agent = LlmAgent(
     name="claims_desk",
     model=reasoning_model(),
     description=(
         "Claims desk assistant for hospital insurance-desk staff: the family "
-        "callback queue with next best actions, claim intimations, policy "
+        "callback queue with next best actions, claim intimations, cashless "
+        "pre-auth drafts to approve or return, policy "
         "rules with clause citations, out-of-pocket estimates, and insights "
         "for insurers from anonymised conversations."
     ),
@@ -45,6 +48,8 @@ root_agent = LlmAgent(
         open_handoffs,
         update_handoff,
         recent_claims,
+        preauth_drafts,
+        review_preauth,
         AgentTool(agent=policy_expert),
         estimate_out_of_pocket,
         AgentTool(agent=insights_agent),

@@ -3,8 +3,9 @@
 handle_chat_upload (before_agent_callback): lets the family attach the e-card
 photo in the adk web chat.
 
-require_spoken_yes (before_tool_callback): write tools (intimate_claim) run
-only after the claim was read back and the caller clearly said yes.
+require_spoken_yes (before_tool_callback): write tools (intimate_claim,
+save_preauth_draft) run only after the details were read back and the
+caller clearly said yes.
 
 watch_for_handoff (after_tool_callback): spots, in tool results, when a
 person should take over (e-card failing, tools failing, the policy likely
@@ -41,7 +42,16 @@ from .tools.ecard import ECARD_ARTIFACT, read_photo, save_card_to_state
 # Tools that change something outside the conversation (a database row now;
 # email later). They need a read-back and a spoken yes first. The hand-off
 # is not one: a family in distress must never be asked to confirm twice.
-WRITE_TOOLS = {"intimate_claim"}
+# Each write tool -> the state key of what it saves (set by its prepare tool)
+# and the question to ask again if the caller's answer was not a clear yes.
+WRITE_TOOLS = {
+    "intimate_claim": ("pending_claim", "prepare_claim", "shall I inform the insurer now, yes or no?"),
+    "save_preauth_draft": (
+        "pending_preauth",
+        "prepare_preauth",
+        "shall I send this cashless request to the hospital insurance desk, yes or no?",
+    ),
+}
 # Slow lookups run once at a time: a caller who repeats the question while
 # Buddy waits must not start a second lookup (and hear the answer twice).
 SLOW_TOOLS = {"policy_expert"}
@@ -137,7 +147,8 @@ def require_spoken_yes(tool: BaseTool, args: dict, tool_context: ToolContext) ->
 
     ADK runs this before every tool call, also during a live call. For a
     write tool it checks that:
-      1. a claim was prepared (prepare_claim) and so read back;
+      1. its details were prepared (prepare_claim / prepare_preauth) and
+         so read back;
       2. at least MIN_READBACK_SECONDS have passed since, so the model did
          not prepare and save in the same breath without asking;
       3. the caller's words, passed in `caller_confirmation`, are a clear yes.
@@ -150,23 +161,24 @@ def require_spoken_yes(tool: BaseTool, args: dict, tool_context: ToolContext) ->
         return _one_lookup_at_a_time(tool.name, tool_context.state)
     if tool.name not in WRITE_TOOLS:
         return None
-    pending = tool_context.state.get("pending_claim")
+    state_key, prepare_tool, question = WRITE_TOOLS[tool.name]
+    pending = tool_context.state.get(state_key)
     if not pending:
         return {
             "status": "error",
-            "error_message": "Blocked: no claim was prepared and read back. Call prepare_claim first.",
+            "error_message": f"Blocked: nothing was prepared and read back. Call {prepare_tool} first.",
         }
     if time.time() - pending.get("prepared_at", 0) < MIN_READBACK_SECONDS:
         return {
             "status": "error",
-            "error_message": "Blocked: read the claim back to the caller and wait for their answer first.",
+            "error_message": "Blocked: read the details back to the caller and wait for their answer first.",
         }
     if not caller_said_yes(args.get("caller_confirmation", "")):
         return {
             "status": "error",
             "error_message": (
-                "Blocked: the caller has not clearly said yes. Ask once more, simply: "
-                "shall I inform the insurer now, yes or no? If they say no, do not save it."
+                f"Blocked: the caller has not clearly said yes. Ask once more, simply: "
+                f"{question} If they say no, do not save it."
             ),
         }
     return None

@@ -16,13 +16,17 @@ Tools:
                              (policy_expert.py), called through AgentTool
     prepare_claim            checks the claim details and returns the read-back
     intimate_claim           saves the claim in Cloud SQL (tools/claims.py)
+    prepare_preauth          fills the cashless pre-auth request, returns the read-back
+    save_preauth_draft       saves it for the hospital insurance desk (tools/preauth.py)
+    preauth_status           what the desk did with it (submitted / returned)
     request_human_callback   books a callback from a claims officer (tools/handoff.py)
 
 Callbacks (callbacks.py):
     handle_chat_upload       answers chat messages: an e-card photo attached
                              with the paperclip is read and saved
-    require_spoken_yes       blocks intimate_claim until the claim was read
-                             back and the caller clearly said yes
+    require_spoken_yes       blocks intimate_claim and save_preauth_draft until
+                             the details were read back and the caller clearly
+                             said yes
     watch_for_handoff        adds "handoff_suggested" to a tool result when a
                              person should take over
 
@@ -44,9 +48,12 @@ from .tools import (
     confirm_ecard_field,
     estimate_out_of_pocket,
     intimate_claim,
+    preauth_status,
     prepare_claim,
+    prepare_preauth,
     read_ecard,
     request_human_callback,
+    save_preauth_draft,
 )
 from .tools.claims import today_in_india
 from .voice_trace import VoiceTracePlugin
@@ -73,6 +80,9 @@ root_agent = LlmAgent(
         AgentTool(agent=policy_expert),
         prepare_claim,
         intimate_claim,
+        prepare_preauth,
+        save_preauth_draft,
+        preauth_status,
         request_human_callback,
     ],
     # Chat messages (the e-card photo attached with the paperclip) are

@@ -24,6 +24,8 @@ Run from the project root:
     python scripts/bargein_from_logs.py                 last 3 hours, print the rows
     python scripts/bargein_from_logs.py --write         ... and write the CSV
     python scripts/bargein_from_logs.py --from 16:30 --write   only calls started at/after 16:30 IST
+    python scripts/bargein_from_logs.py --session 9440d6c0 --plan Hindi:quiet   one call (ID from adk web)
+    python scripts/bargein_from_logs.py --session e3e4a2bf,9440d6c0 --plan Hindi:quiet,Hindi:quiet --write
     python scripts/bargein_from_logs.py --since 1h --plan Hindi:quiet,Hindi:ward_noise
     python scripts/bargein_from_logs.py --file trace.jsonl   lines from a local run (adk web > trace.jsonl)
 """
@@ -197,6 +199,7 @@ def main() -> None:
     parser.add_argument("--since", default="3h", help="how far back to read Cloud Logging (default 3h)")
     parser.add_argument("--file", type=Path, help="read trace lines from a local file instead")
     parser.add_argument("--from", dest="start", help="only calls that started at or after HH:MM, India time, today")
+    parser.add_argument("--session", help="only these calls: session IDs (or their start) from adk web, comma-separated")
     parser.add_argument("--plan", default=DEFAULT_PLAN, help="language:condition per call, oldest call first")
     parser.add_argument("--write", action="store_true", help=f"write {LOG.relative_to(ROOT)}")
     args = parser.parse_args()
@@ -209,6 +212,9 @@ def main() -> None:
         for line in lines:
             first_seen[line["session"]] = min(first_seen.get(line["session"], line["t"]), line["t"])
         lines = [x for x in lines if first_seen[x["session"]] >= start]
+    if args.session:
+        wanted = tuple(s.strip() for s in args.session.split(",") if s.strip())
+        lines = [x for x in lines if x["session"].startswith(wanted)]
     calls = sessions_in_order(lines)
     plan = [tuple(item.split(":")) for item in args.plan.split(",")]
     print(f"{len(lines)} trace lines, {len(calls)} calls with the long question; plan has {len(plan)} calls")

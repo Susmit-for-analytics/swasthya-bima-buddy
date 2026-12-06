@@ -24,12 +24,13 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 5. [E-card reader: insurer, plan and sum insured from a photo](#e-card-reader-insurer-plan-and-sum-insured-from-a-photo)
 6. [Claims: inform the insurer after a spoken "haan" (Cloud SQL)](#claims-inform-the-insurer-after-a-spoken-haan-cloud-sql)
 7. [Hand-off to a human claims officer](#hand-off-to-a-human-claims-officer)
-8. [Run it in Docker](#run-it-in-docker)
-9. [Deploy to Cloud Run](#deploy-to-cloud-run)
-10. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
-11. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
-12. [Live link for judges](#live-link-for-judges)
-13. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
+8. [Cashless pre-auth draft: Buddy fills it, a person sends it](#cashless-pre-auth-draft-buddy-fills-it-a-person-sends-it)
+9. [Run it in Docker](#run-it-in-docker)
+10. [Deploy to Cloud Run](#deploy-to-cloud-run)
+11. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
+12. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
+13. [Live link for judges](#live-link-for-judges)
+14. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
 
 ## Files
 
@@ -38,9 +39,9 @@ bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
   voice_trace.py        plugin: logs voice turn timing (no words) for the barge-in test
-  callbacks.py          reads an e-card photo attached in the chat; blocks claim saving until a
-                        spoken yes; spots when a person should take over
-  db.py                 Cloud SQL for PostgreSQL: the claims and handoffs tables
+  callbacks.py          reads an e-card photo attached in the chat; blocks claim and pre-auth
+                        saving until a spoken yes; spots when a person should take over
+  db.py                 Cloud SQL for PostgreSQL: the claims, handoffs and preauth_drafts tables
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
   models.py             the 4 models, each pinned to Agent Platform
@@ -48,6 +49,7 @@ bima_buddy/             the agent package
   tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
   tools/claims.py       claim intimation: prepare + read back, then save after "haan"
   tools/handoff.py      callback request for a human claims officer
+  tools/preauth.py      cashless pre-auth draft: prepare + read back, save after "haan", status
 claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 Hydrogen)
   agent.py, tools.py, prompts.py
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
@@ -102,7 +104,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 118 tests pass. They make no model calls.
+**3. Run the tests.** You should see 134 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -1299,6 +1301,183 @@ Push, open the app through the proxy, attach a sample card, then on the call:
 
 **Result:** done on 6 Dec 2026. Buddy raised the tickets on the deployed
 service, and the desk script listed them most urgent first.
+
+## Cashless pre-auth draft: Buddy fills it, a person sends it
+
+For a cashless admission the hospital's insurance desk must send the TPA a
+**pre-authorisation request**: patient, policy, diagnosis, planned
+treatment, room, expected stay, the hospital's cost estimate. Families wait
+at the desk for hours while it is put together. Buddy collects it **on the
+call** and works out the family's likely share. After a spoken "haan", it
+saves the request as a **draft** (`PA-2001`). Desk staff check it in the
+Gemini Enterprise app and **approve** it (it goes to the TPA) or **return**
+it with a note, which the family hears from Buddy. This is deck step 4
+("draft cashless pre-auth"). A person always takes the decision.
+
+```
+family (voice, Hindi / Bengali / English / Hinglish)
+  "cashless ke liye form bhar dijiye"
+          │  Buddy asks: diagnosis, treatment, room + rent, days, hospital estimate
+          v  (hospital + admission date come from the claim raised on the call)
+prepare_preauth(...)        e-card from state; checks; family share by the estimator (code)
+          │  read-back: patient, policy ending 4567, hospital, room, days, ₹1,50,000, share ₹25,000
+          v  "Kya main yeh cashless request insurance desk ko bhej doon? Haan ya na?"
+require_spoken_yes          (before_tool_callback, the same guard as the claim)
+          │  prepared + 3 s + a clear yes, no "na"
+          v
+save_preauth_draft(caller_confirmation)  ->  Cloud SQL `preauth_drafts`: PA-2001, status draft
+          v
+Claims Desk (Gemini Enterprise)  preauth_drafts -> a card per draft + "check before approving"
+          │  "Approve PA-2001, I'm Officer A. Sen"   /   "Return PA-2001: doctor's note missing"
+          v
+review_preauth  draft -> submitted | returned   (only once; every other move refused)
+          v
+family: "pre-auth ka kya hua?"  ->  preauth_status  ->  "submitted to the TPA" / the desk's note
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | The `preauth_drafts` table and its lifecycle (`db.py`) | done |
+| 2 | Voice tools `prepare_preauth`, `save_preauth_draft`, `preauth_status` + the guard | done |
+| 3 | Desk tools `preauth_drafts`, `review_preauth` + the card | done |
+| 4 | Unit tests | done |
+| 5 | Real run against Cloud SQL | done |
+| 6 | Voice test on Cloud Run | to do |
+| 7 | Approve or return in Gemini Enterprise | to do |
+
+There is no new GCP setup. The table is created on the first connection, in the same
+`bima_buddy` database, and both the voice service and the desk already
+use it.
+
+### Step 1: the `preauth_drafts` table and its lifecycle
+
+**What.** In `bima_buddy/db.py`: `preauth_drafts` (numbers from 2001), with
+the e-card fields, the hospital, the medical details and the money fields. It also
+stores the estimator's breakdown (`estimate`, jsonb), the family's words of consent
+(`caller_said`), `status`, `reviewed_by` and `review_note`. There is an
+`idempotency_key UNIQUE` column, and the functions `insert_preauth`, `latest_preauths` and
+`set_preauth_status` (`SELECT ... FOR UPDATE`, then `PREAUTH_MOVES`):
+
+```
+draft -> submitted   (desk approved: sent to the TPA / insurer)
+draft -> returned    (desk returned it to the family, with a note)
+```
+
+**Why.**
+- The key is a hash of the session and every detail that was read back. A
+  retried tool call therefore saves nothing new, while a *corrected* draft
+  (for example 5 days instead of 4) becomes a new draft.
+- A decision is taken once. A submitted draft cannot be "returned" later by
+  mistake.
+
+### Step 2: the voice tools and the guard
+
+**What.**
+- `bima_buddy/tools/preauth.py`:
+  - `prepare_preauth(...)` checks the details. It refuses an estimate below
+    the room rent alone and stays that are not between 1 and 90 days. It
+    takes the hospital and admission date from the claim raised on the call,
+    and keeps the draft as `pending_preauth`. It returns the read-back with
+    amounts in Indian grouping (₹1,50,000).
+  - The family's share comes from `estimate_out_of_pocket` (code, never
+    the model). It uses the sum insured from the e-card, plus the room-rent
+    limit and co-pay if the Policy Expert gave them.
+  - `save_preauth_draft(caller_confirmation)` saves exactly what was read
+    back. `preauth_status()` tells the family what the desk did.
+- `callbacks.require_spoken_yes` now covers each write tool listed in
+  `WRITE_TOOLS` (tool → its pending state, its prepare tool, its question).
+  The claim and the pre-auth pass the same checks.
+- The voice prompt has a "Cashless request" section, with the yes/no
+  question in Hindi, Bengali and English. Hand-off tickets now also carry
+  the session's pre-auth numbers.
+
+**Why.** It is the same proven pattern as the claim: nothing leaves the
+call without a read-back and a clear yes. It is a *draft*, not a
+submission. Only the hospital and the TPA can submit a real pre-auth, so the
+desk officer checks it and decides.
+
+### Step 3: the desk tools and the card
+
+**What.**
+- `claims_desk/tools.py`:
+  - `preauth_drafts(status="draft")` returns flat fields ready for a card:
+    policy, hospital, diagnosis, room with the eligible rent, estimate,
+    family share, the family's words.
+  - `review_preauth(draft, action, officer, note)`: `approve` →
+    `submitted`, `return` → `returned`. It needs the officer's name, and a
+    note when returning.
+- The desk prompt shows each draft as a card. Under it are "Check before
+  approving:" points, such as a room above the eligible rent or a possible
+  waiting period, which it asks the Policy Expert about. The card ends with
+  two actions: **Approve and submit to TPA** · **Return to family (say
+  why)**. The desk never approves on its own.
+
+### Step 4: unit tests
+
+```
+pytest tests/test_preauth.py -v
+```
+
+There are 16 tests, with no database and no model:
+- prepare needs the e-card and asks for what is missing;
+- the estimate check works, and the claim's hospital and date are reused;
+- the family share is ₹25,000 for the deck example;
+- the guard blocks with no draft, blocks a same-breath save and a
+  Bengali "না, পরে", and lets "हाँ, भेज दीजिए" through;
+- a retry gets the same key, and a correction becomes a new draft;
+- if the database is down, the draft is kept;
+- the family hears the desk's note;
+- the desk card, the review actions and the refusals behave as expected;
+- both agents have the tools.
+
+All 134 tests pass.
+
+### Step 5: real run against Cloud SQL
+
+A script ran the voice tools and the desk tools against the real database,
+in the order of a call:
+
+```
+prepare:   patient Ramesh Kumar Das, Care Supreme, policy ending 4567, City Hospital Kolkata,
+           05 December 2026, dengue, medical management, single private ₹6,000 per day,
+           4 days, estimate ₹1,50,000, family share ₹25,000 (estimate only)
+guard, too fast:   Blocked: read the details back to the caller and wait for their answer first.
+guard, Bengali no: Blocked: the caller has not clearly said yes. Ask once more, simply: shall I
+                   send this cashless request to the hospital insurance desk, yes or no? ...
+guard, Hindi yes:  None (allowed)
+save:          PA-2001, already_saved false
+desk queue:    PA-2001 draft, room "single private, ₹6,000/day", eligible ₹5,000/day,
+               claim CLM-1001, family said "हाँ, भेज दीजिए"
+desk approve:  PA-2001 draft -> submitted
+desk again:    PA-2001 is 'submitted': it cannot move to 'returned'.
+family asks:   PA-2001 submitted: "submitted to the TPA / insurer; they will reply to the hospital",
+               reviewed by Officer A. Sen
+```
+
+### Step 6: voice test on Cloud Run
+
+Push (GitHub Actions deploys both the voice app and the desk). Open the
+live link, attach a sample card, and on the call:
+
+1. Raise a claim first, or skip that and give the hospital and date.
+2. "Cashless ke liye pre-auth form bhar dijiye." Answer the questions:
+   dengue, medical management, single private room at 6,000 a day, 4 days,
+   estimate 1.5 lakh.
+3. Listen to the read-back and the share, then say "haan, bhej dijiye".
+   Buddy should say a PA number.
+
+**Result:** (to do)
+
+### Step 7: approve or return in Gemini Enterprise
+
+In the GE app, ask the Claims Desk:
+
+1. "Show pending pre-auth drafts": you should see the card for the new PA
+   number, with the points to check.
+2. "Return PA-xxxx, I'm Officer A. Sen: doctor's admission note missing".
+3. Back on the call, ask "pre-auth ka kya hua?": Buddy should read the note.
+
+**Result:** (to do)
 
 ## Run it in Docker
 

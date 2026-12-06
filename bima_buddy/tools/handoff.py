@@ -57,6 +57,7 @@ def _context(state) -> dict:
     return {
         "ecard": {k: card.get(k) for k in keep if card.get(k)},
         "claims": [c["claim_ref"] for c in state.get("claims") or []],
+        "preauths": list(state.get("preauths") or []),
         "pending_claim": bool(state.get("pending_claim")),
         "triggers_seen": state.get("handoff_triggers") or [],
     }
