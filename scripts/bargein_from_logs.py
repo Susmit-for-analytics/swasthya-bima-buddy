@@ -144,6 +144,15 @@ def trials_in_call(call: list[dict]) -> list[dict]:
     return trials
 
 
+def _understood(trial: dict) -> str:
+    """yes / no for the test phrase; "check" when the caller said something else."""
+    if trial["barge_start"] is None:
+        return "no"
+    if trial["barge_label"] != "interruption":
+        return "check"  # not the room question: the room-words test does not apply
+    return "yes" if trial["understood"] else "no"
+
+
 def to_rows(calls: list[list[dict]], plan: list[tuple[str, str]]) -> list[dict]:
     rows = []
     for (language, condition), call in zip(plan, calls):
@@ -162,6 +171,8 @@ def to_rows(calls: list[list[dict]], plan: list[tuple[str, str]]) -> list[dict]:
             else:
                 notes.append(f"speech {trial['barge_start'] - trial['answer_start']:.1f} s into the answer, "
                              f"heard as {trial['barge_label']}")
+                if trial["barge_label"] != "interruption" and condition != "noise_only":
+                    notes.append("not the test phrase: check the reply by hand")
             if trial["noise_utterances"] > 1:
                 notes.append(f"{trial['noise_utterances']} utterances over the answer")
             speech = condition != "noise_only"
@@ -171,7 +182,7 @@ def to_rows(calls: list[list[dict]], plan: list[tuple[str, str]]) -> list[dict]:
                 "interruption": PHRASES.get(language, "") if speech else "(nobody speaks: noise burst only)",
                 "buddy_stopped": "yes" if stopped else "no",
                 "stop_time_s": stop_time if speech else "",
-                "understood": ("yes" if trial["understood"] else "no") if speech else "",
+                "understood": _understood(trial) if speech else "",
                 "reply_latency_s": latency if speech else "",
                 "notes": "; ".join(notes),
             })

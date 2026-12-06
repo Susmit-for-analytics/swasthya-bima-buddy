@@ -56,7 +56,8 @@ def summarise(rows: list[dict]) -> list[dict]:
                 result |= {
                     "stopped": _share(stopped, len(done)),
                     "false_barge_in": "-",
-                    "understood": _share(sum(_yes(r["understood"]) for r in done), len(done)),
+                    "understood": _share(sum(_yes(r["understood"]) for r in done),
+                                         sum(r["understood"].strip().lower() in {"yes", "no"} for r in done)),
                     "stop_time": _median([r["stop_time_s"] for r in done]),
                     "reply_latency": _median([r["reply_latency_s"] for r in done]),
                 }

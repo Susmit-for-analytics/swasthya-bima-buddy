@@ -2265,6 +2265,18 @@ reads the lines back, splits each call into trials and writes
 All times are taken on the server. The browser adds its own playback
 buffer and network time on top, so a caller hears a little later than this.
 
+What `reply_latency_s` means: Gemini Live decides the caller has finished
+after a short silence, then sends `speech_end` *in the same message* as the
+first audio of the reply. On Cloud Run this gap was 0.00 s: Buddy answers
+the moment Gemini Live decides the turn is over. The latency a caller feels
+is that end-of-speech wait, which the server cannot see. In the synthetic
+test it was about 0.45 s (speech ended at about 4.7 s of the input audio;
+`speech_end` came at `audio_offset` 5.16 s).
+
+`understood` is `yes`/`no` only when the caller used the test phrase (heard
+as `interruption`). If they said something else, it is `check`, with a note,
+and the summary leaves those trials out of the understood share.
+
 **Why speech signals, not the transcript:** the first check on Cloud Run
 showed that Gemini Live sends the caller's transcript only once they have
 finished, at the moment Buddy starts the reply. Timing from the transcript

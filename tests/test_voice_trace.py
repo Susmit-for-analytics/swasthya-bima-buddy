@@ -102,7 +102,7 @@ def test_builds_trials_from_speech_signals():
     assert (first["buddy_stopped"], first["stop_time_s"], first["understood"], first["reply_latency_s"]) == (
         "yes", "0.00", "yes", "0.68")
     assert "speech 2.8 s into the answer, heard as interruption" in first["notes"]
-    assert (second["buddy_stopped"], second["understood"], second["reply_latency_s"]) == ("no", "no", "4.40")
+    assert (second["buddy_stopped"], second["understood"], second["reply_latency_s"]) == ("no", "check", "4.40")
     assert noise["condition"] == "noise_only" and noise["buddy_stopped"] == "yes"  # a false barge-in
     assert noise["stop_time_s"] == "" and noise["understood"] == ""
     assert [r["trial_id"] for r in rows] == ["T01", "T02", "T03"]
