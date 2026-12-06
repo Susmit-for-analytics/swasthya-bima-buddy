@@ -4,7 +4,7 @@ handle_chat_upload (before_agent_callback): lets the family attach the e-card
 photo in the adk web chat.
 
 require_spoken_yes (before_tool_callback): write tools (intimate_claim,
-save_preauth_draft) run only after the details were read back and the
+save_preauth_draft, send_checklist_email) run only after the details were read back and the
 caller clearly said yes.
 
 watch_for_handoff (after_tool_callback): spots, in tool results, when a
@@ -24,7 +24,9 @@ called:
     web's Artifacts tab); a blurry retake never replaces a good card. On the
     call, the caller then says "card bhej diya" and the read_ecard tool
     reads the same artifact.
-  - text only: reply that Buddy is a voice assistant (use the call button).
+  - text with an email address: keep it (state "family_email") for the
+    checklist email, so nobody has to spell it on a noisy ward.
+  - other text: reply that Buddy is a voice assistant (use the call button).
 
 During a call (run_live) there is no chat message, so the callback returns
 None and the voice agent runs as usual.
@@ -36,11 +38,12 @@ from google.adk.agents.callback_context import CallbackContext
 from google.adk.tools import BaseTool, ToolContext
 from google.genai import types
 
+from .tools.checklist import find_email, spell_email
 from .tools.claims import MIN_READBACK_SECONDS, caller_said_yes
 from .tools.ecard import ECARD_ARTIFACT, read_photo, save_card_to_state
 
-# Tools that change something outside the conversation (a database row now;
-# email later). They need a read-back and a spoken yes first. The hand-off
+# Tools that change something outside the conversation (a database row, an
+# email). They need a read-back and a spoken yes first. The hand-off
 # is not one: a family in distress must never be asked to confirm twice.
 # Each write tool -> the state key of what it saves (set by its prepare tool)
 # and the question to ask again if the caller's answer was not a clear yes.
@@ -50,6 +53,11 @@ WRITE_TOOLS = {
         "pending_preauth",
         "prepare_preauth",
         "shall I send this cashless request to the hospital insurance desk, yes or no?",
+    ),
+    "send_checklist_email": (
+        "pending_email",
+        "prepare_checklist_email",
+        "shall I send the checklist to this email, yes or no?",
     ),
 }
 # Slow lookups run once at a time: a caller who repeats the question while
@@ -82,6 +90,11 @@ VOICE_ONLY_REPLY = (
     "I am Swasthya-Bima Buddy, a voice assistant: press the call (phone) "
     "button to talk to me in Hindi, Bengali or English. To share your policy "
     "e-card, attach a photo of it here with the paperclip button and press send."
+)
+
+EMAIL_SAVED_REPLY = (
+    "Email saved: {email} ({spelled}). On the call, ask Buddy to email the "
+    "document checklist; Buddy reads the address back before sending."
 )
 
 
@@ -120,6 +133,11 @@ async def handle_chat_upload(callback_context: CallbackContext) -> types.Content
         if p.inline_data and (p.inline_data.mime_type or "").startswith("image/")
     ]
     if not photos:
+        typed = " ".join(p.text for p in message.parts if p.text)
+        email = find_email(typed)
+        if email:
+            callback_context.state["family_email"] = email
+            return _reply(EMAIL_SAVED_REPLY.format(email=email, spelled=spell_email(email)))
         return _reply(VOICE_ONLY_REPLY)
 
     photo = photos[-1].inline_data

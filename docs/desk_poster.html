@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Swasthya-Bima Buddy: hospital insurance desk poster</title>
+<style>
+  @page { size: A5; margin: 10mm; }
+  body { font-family: "Nirmala UI", "Noto Sans", "Noto Sans Devanagari", "Noto Sans Bengali", sans-serif;
+          margin: 0; color: #1a1a1a; }
+  .poster { max-width: 148mm; margin: 0 auto; padding: 8mm; text-align: center;
+             border: 3px solid #0b6e4f; border-radius: 6mm; }
+  h1 { margin: 0 0 2mm; font-size: 22pt; color: #0b6e4f; }
+  .tag { margin: 0 0 4mm; font-size: 11pt; }
+  img { width: 70mm; height: 70mm; }
+  .lines p { margin: 2mm 0; font-size: 13pt; }
+  ol { text-align: left; font-size: 10.5pt; margin: 4mm 6mm; padding-left: 6mm; }
+  .small { font-size: 8.5pt; color: #555; margin-top: 4mm; }
+  .url { font-family: monospace; font-size: 8pt; word-break: break-all; }
+</style>
+</head>
+<body>
+<div class="poster">
+  <h1>Swasthya-Bima Buddy</h1>
+  <p class="tag">Health-insurance help for the patient's family, by voice</p>
+  <img src="qr_bima_buddy.png" alt="QR code to open Swasthya-Bima Buddy">
+  <div class="lines">
+    <p>बीमा या क्लेम का सवाल? स्कैन कीजिए और हिंदी में बात कीजिए।</p>
+    <p>বিমা বা ক্লেমের প্রশ্ন? স্ক্যান করুন, বাংলায় কথা বলুন।</p>
+    <p>Insurance or claim question? Scan and talk in English or Hinglish.</p>
+  </div>
+  <ol>
+    <li>Scan the QR. Choose <b>bima_buddy</b> if asked.</li>
+    <li>Attach a photo of the policy e-card with the paperclip and press send.</li>
+    <li>Press the call (phone) button and speak.</li>
+  </ol>
+  <p class="small">Buddy explains the policy with the clause, estimates what the family may pay,
+  raises the claim and the cashless request after you say "haan", emails the document list,
+  and asks a claims officer to call you back. The insurer decides every claim.</p>
+  <p class="url">https://bima-buddy-w5a3pcin4a-uc.a.run.app/dev-ui/?app=bima_buddy</p>
+</div>
+</body>
+</html>

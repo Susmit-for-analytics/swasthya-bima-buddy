@@ -26,12 +26,14 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 7. [Hand-off to a human claims officer](#hand-off-to-a-human-claims-officer)
 8. [Cashless pre-auth draft: Buddy fills it, a person sends it](#cashless-pre-auth-draft-buddy-fills-it-a-person-sends-it)
 9. [Model Armor: guardrails on both agents](#model-armor-guardrails-on-both-agents)
-10. [Run it in Docker](#run-it-in-docker)
-11. [Deploy to Cloud Run](#deploy-to-cloud-run)
-12. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
-13. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
-14. [Live link for judges](#live-link-for-judges)
-15. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
+10. [Document checklist by email (Gmail API)](#document-checklist-by-email-gmail-api)
+11. [Run it in Docker](#run-it-in-docker)
+12. [Deploy to Cloud Run](#deploy-to-cloud-run)
+13. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
+14. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
+15. [Live link for judges](#live-link-for-judges)
+16. [QR code at the hospital insurance desk](#qr-code-at-the-hospital-insurance-desk)
+17. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
 
 ## Files
 
@@ -43,6 +45,7 @@ bima_buddy/             the agent package
   guardrails.py         Model Armor plugins: tool results on voice; everything on the desk
   callbacks.py          reads an e-card photo attached in the chat; blocks claim and pre-auth
                         saving until a spoken yes; spots when a person should take over
+  gmail.py              sends email from Buddy's own Gmail account (Gmail API, send only)
   db.py                 Cloud SQL for PostgreSQL: the claims, handoffs and preauth_drafts tables
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
@@ -52,6 +55,7 @@ bima_buddy/             the agent package
   tools/claims.py       claim intimation: prepare + read back, then save after "haan"
   tools/handoff.py      callback request for a human claims officer
   tools/preauth.py      cashless pre-auth draft: prepare + read back, save after "haan", status
+  tools/checklist.py    document checklist email: prepare + spell the address back, send after "haan"
 claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 Hydrogen)
   agent.py, tools.py, prompts.py
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
@@ -69,6 +73,9 @@ scripts/
   bargein_from_logs.py  fills the barge-in log from the voice agent's trace in Cloud Logging
   bargein_summary.py    turns the barge-in log into the results table
   model_armor_check.py  screens sample texts with the Model Armor template, prints the verdicts
+  gmail_authorize.py    one-time Gmail sign-in of Buddy's account; stores the token in Secret Manager
+  make_qr.py            the QR code and the printable desk poster (docs/)
+docs/                   qr_bima_buddy.png, desk_poster.html
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -107,7 +114,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 142 tests pass. They make no model calls.
+**3. Run the tests.** You should see 154 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -1562,7 +1569,7 @@ blocked tool result  ->   {"error": "Blocked by Model Armor ..."} -> Buddy says 
 | 3 | Check the template on real texts | done |
 | 4 | Unit tests | done |
 | 5 | Desk end to end, with the plugin | done |
-| 6 | Push, then a voice call and a GE question | to do |
+| 6 | Push, then a voice call and a GE question | done |
 
 ### Step 1: GCP setup
 
@@ -1671,6 +1678,151 @@ first model call.
   the blocked message.
 - **Voice:** a normal call should work as before, with tool replies about
   0.4 s slower.
+
+**Result:** in the Gemini Enterprise app the injection got the blocked
+message (the model never saw it); normal desk questions and a normal voice
+call worked as before.
+
+## Document checklist by email (Gmail API)
+
+**What:** at the end of the call Buddy offers to email the family the list
+of papers for the claim (cashless, reimbursement or both), with the claim,
+pre-auth and callback numbers from the call. It goes out from Buddy's own
+Gmail account, after the address is spelled back and the caller says "haan".
+
+**Why:** claims stall for days because one paper is missing, and a list said
+aloud on a ward is forgotten by the time the family reaches the billing
+counter. An email stays, and can be forwarded to the relative who has the
+documents at home.
+
+```
+family types the address in the adk web chat  ->  callbacks.handle_chat_upload keeps it
+   (spelling an email over ward noise fails;      (state "family_email"; replies with it spelled out)
+    speaking it is the fallback)
+"checklist email kar do"  ->  prepare_checklist_email(claim_type, email="", language)
+                              builds the WHOLE email now (fixed text + e-card + CLM/PA/HO numbers)
+                              returns the address spelled: "r a m e s h dot d a s at gmail dot com"
+Buddy spells it back, asks "bhej doon? haan ya na?"
+"haan"  ->  require_spoken_yes (same guard as the claim)  ->  send_checklist_email
+            -> gmail.send_email (Gmail API users.messages.send, scope gmail.send only)
+```
+
+| Rule | Why |
+|---|---|
+| The model passes no free text into the email | it cannot be talked into writing something else; Model Armor still screens the tool results |
+| What was read back is what is sent | the email is built in `prepare`, `send` only sends it |
+| A retry sends nothing twice | key = hash of address + subject + body, kept in the session |
+| At most 3 emails per call | a public link must not become a mail cannon |
+| Full policy number never in the email | "ending in 4567", as on the call |
+| Gmail down | "please ask the hospital insurance desk for the list"; the prepared email is kept |
+
+The greeting is in the caller's language (Hindi, Bengali, English or
+Hinglish); the document names stay in English, as the desk and the TPA use
+them.
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Enable the Gmail API | done |
+| 2 | Consent screen and an OAuth client (console) | done |
+| 3 | Sign in once as Buddy's Gmail account; token into Secret Manager | done |
+| 4 | The code | done |
+| 5 | Unit tests | done |
+| 6 | Test email from the script | done |
+| 7 | Voice test on Cloud Run | to do |
+
+### Step 1: enable the Gmail API
+
+```bash
+gcloud services enable gmail.googleapis.com
+```
+
+### Step 2: consent screen and OAuth client (console)
+
+We use a separate Gmail account made for Buddy (`<buddy-sender>@gmail.com`),
+never a person's own mailbox. In the Google Cloud console, same project:
+
+1. **Google Auth Platform > Branding:** app name `Swasthya-Bima Buddy`,
+   developer contact = Buddy's Gmail. (The support email can only be a
+   member of the project.) No authorised domains are needed: Cloud Run never
+   runs a Google sign-in, and the one-time sign-in below answers on localhost.
+2. **Audience:** External, **Testing**, and Buddy's Gmail under **Test
+   users**. *Publish app* stays greyed out until the branding has a home
+   page and privacy policy on a verified domain, which a prototype does not
+   need. The catch: in Testing the refresh token **expires after 7 days**, so
+   step 3 is re-run once a week (one minute, no deploy).
+3. **Data access > Add scopes:** `https://www.googleapis.com/auth/gmail.send`
+   (send only: Buddy cannot read the inbox).
+4. **Clients > Create client > Desktop app**, name `bima-buddy-gmail`.
+   Download the JSON.
+
+### Step 3: sign in once; the token goes to Secret Manager
+
+```bash
+python scripts/gmail_authorize.py client_secret_XXXX.json --sender <buddy-sender>@gmail.com --test-to <your-address>
+```
+
+A browser opens: sign in **as Buddy's Gmail**, then *Continue* on the
+"Google hasn't verified this app" screen, and allow "Send email on your
+behalf". The script stores
+`{refresh_token, client_id, client_secret, sender}` as a new version of the
+secret `bima-buddy-gmail-oauth`, and `bima_buddy/gmail.py` reads it with
+`get_secret()` (the runtime account already has `secretAccessor`). **Delete
+the downloaded client JSON afterwards**: nothing stays on disk
+(`client_secret*.json` is also in `.gitignore`, `.dockerignore` and
+`.gcloudignore`, in case it is downloaded into the project folder).
+
+### Step 4: the code
+
+- `bima_buddy/gmail.py`: refresh token -> `google.oauth2` credentials ->
+  `AuthorizedSession` POST to `users/me/messages/send` (raw MIME, base64url).
+- `bima_buddy/tools/checklist.py`: `prepare_checklist_email`,
+  `send_checklist_email`, the two lists, the greetings, address clean-up for
+  spoken addresses ("ramesh at the rate gmail dot com").
+- `callbacks.py`: `send_checklist_email` joins `WRITE_TOOLS` (pending
+  `pending_email`, question "shall I send the checklist to this email, yes
+  or no?"); a typed address in the chat is kept.
+- `prompts.py`: a "Document checklist by email" section (ask them to type
+  the address, spell it back, ask in their language).
+
+### Step 5: unit tests
+
+`pytest tests -q`: **154 passed** (142 earlier + 12 in
+`tests/test_checklist.py`: spoken addresses cleaned and spelled, bad address
+asks to type it, typed address used, the email holds the list, the reference
+numbers and only the last 4 digits of the policy, the guard, one send on a
+retry, Gmail down keeps the email, 3 per call, chat capture, tools on the
+agent, expired token read again).
+
+### Step 6: test email from the script
+
+**Result:**
+
+```
+stored projects/<PROJECT_NUMBER>/secrets/bima-buddy-gmail-oauth/versions/1
+test email sent to <your-address>: message 1a24b15f1207f9f7
+```
+
+The test email arrived in the inbox. Then a real checklist email through the
+tool (`prepare_checklist_email("cashless", language="Hindi")` with the typed
+address, then `send_checklist_email("haan")`):
+
+```
+read_back: email_spelled 'b a n e r j e e dot ... at gmail dot com', checklist cashless,
+           documents 8, includes CLM-1001 and PA-2002
+send:      {'status': 'success', 'already_sent': False}  5.0 s (first send: secret read + token refresh)
+```
+
+If Gmail refuses the token, `send_email` reads the secret again and retries
+once (test in `tests/test_checklist.py`), so a renewed token is picked up
+without a redeploy. Renew before the token expires:
+re-run the same command (it adds version 2, 3, ...; `get_secret()` always
+reads the latest).
+
+### Step 7: voice test on Cloud Run
+
+Type your address in the chat, then on the call: *"Mujhe documents ki list
+email kar dijiye, cashless ke liye."* Buddy should spell the address back,
+ask, and send only after "haan".
 
 **Result:** (to do)
 
@@ -2586,6 +2738,29 @@ the API refuses it with `INVALID_ARGUMENT`.)
 
 **Result:** `GET /list-apps` on the public URL returns `200 ["bima_buddy"]`
 with no login.
+
+## QR code at the hospital insurance desk
+
+**What:** a QR code (and a printable A5 poster in Hindi, Bengali and English)
+for the hospital's insurance desk. The family scans it with their phone and
+Buddy opens: attach the e-card photo, press the call button, talk.
+
+**Why:** the family is already at the desk with a phone; nothing to install,
+no app store, no login. The desk keeps one poster per counter.
+
+```bash
+python scripts/make_qr.py                          # the live link (default)
+python scripts/make_qr.py --url https://SERVICE_URL/dev-ui/?app=bima_buddy
+```
+
+It writes `docs/qr_bima_buddy.png` (error correction H: still scans when
+printed small or creased) and `docs/desk_poster.html` (open in a browser and
+print; HTML because the browser shapes Hindi and Bengali letters correctly).
+`?app=bima_buddy` opens Buddy straight away instead of the agent list.
+
+![QR code](docs/qr_bima_buddy.png)
+
+**Result:** (to do: scan with a phone, call Buddy from the phone)
 
 ## Barge-in in a noisy ward (Hindi, Bengali)
 

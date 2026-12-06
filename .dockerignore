@@ -19,3 +19,5 @@ scripts/
 samples/
 desk_runtime/
 claims_desk/
+
+client_secret*.json

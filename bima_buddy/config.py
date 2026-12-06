@@ -60,6 +60,9 @@ class Settings:
     # (guardrails.py); MODEL_ARMOR=off turns the screening off.
     model_armor_template: str
     model_armor: bool
+    # Gmail: the sender's OAuth token is a secret (scripts/gmail_authorize.py).
+    gmail_oauth_secret: str
+    gmail_sender_name: str
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -109,6 +112,8 @@ def get_settings() -> Settings:
             f"/templates/{MODEL_ARMOR_TEMPLATE_ID}",
         ),
         model_armor=os.getenv("MODEL_ARMOR", "on").lower() not in ("off", "false", "0"),
+        gmail_oauth_secret=os.getenv("GMAIL_OAUTH_SECRET", "bima-buddy-gmail-oauth"),
+        gmail_sender_name=os.getenv("GMAIL_SENDER_NAME", "Swasthya-Bima Buddy"),
     )
 
 

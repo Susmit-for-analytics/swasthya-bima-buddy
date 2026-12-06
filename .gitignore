@@ -8,3 +8,6 @@ __pycache__/
 CLAUDE.md
 policy_documents_knowledge_base/
 samples/
+
+# OAuth client downloaded for scripts/gmail_authorize.py: never commit, delete after use
+client_secret*.json

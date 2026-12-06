@@ -2,3 +2,6 @@
 
 -r requirements.txt
 pytest>=8.0.0
+# one-time local scripts: Gmail sign-in (scripts/gmail_authorize.py), QR code (scripts/make_qr.py)
+google-auth-oauthlib>=1.2
+qrcode[pil]>=8.0

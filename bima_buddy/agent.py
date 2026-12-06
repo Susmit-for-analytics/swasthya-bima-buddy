@@ -19,12 +19,16 @@ Tools:
     prepare_preauth          fills the cashless pre-auth request, returns the read-back
     save_preauth_draft       saves it for the hospital insurance desk (tools/preauth.py)
     preauth_status           what the desk did with it (submitted / returned)
+    prepare_checklist_email  builds the document checklist email, returns the address to read back
+    send_checklist_email     sends it from Buddy's Gmail (tools/checklist.py, gmail.py)
     request_human_callback   books a callback from a claims officer (tools/handoff.py)
 
 Callbacks (callbacks.py):
     handle_chat_upload       answers chat messages: an e-card photo attached
-                             with the paperclip is read and saved
-    require_spoken_yes       blocks intimate_claim and save_preauth_draft until
+                             with the paperclip is read and saved; a typed
+                             email address is kept for the checklist
+    require_spoken_yes       blocks intimate_claim, save_preauth_draft and
+                             send_checklist_email until
                              the details were read back and the caller clearly
                              said yes
     watch_for_handoff        adds "handoff_suggested" to a tool result when a
@@ -50,11 +54,13 @@ from .tools import (
     estimate_out_of_pocket,
     intimate_claim,
     preauth_status,
+    prepare_checklist_email,
     prepare_claim,
     prepare_preauth,
     read_ecard,
     request_human_callback,
     save_preauth_draft,
+    send_checklist_email,
 )
 from .tools.claims import today_in_india
 from .voice_trace import VoiceTracePlugin
@@ -84,6 +90,8 @@ root_agent = LlmAgent(
         prepare_preauth,
         save_preauth_draft,
         preauth_status,
+        prepare_checklist_email,
+        send_checklist_email,
         request_human_callback,
     ],
     # Chat messages (the e-card photo attached with the paperclip) are

@@ -10,3 +10,5 @@ desk_runtime/
 
 # Everything in .gitignore too: the venv, caches, .env, CLAUDE.md.
 #!include:.gitignore
+
+client_secret*.json
