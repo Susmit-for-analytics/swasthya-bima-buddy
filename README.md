@@ -9,7 +9,8 @@ Built with Google ADK and Gemini on Gemini Enterprise Agent Platform for
 **Where it stands:** a Gemini 3.8 Live voice agent that reads the policy
 e-card from a photo, answers policy questions from the insurers' own wordings
 with the clause (the Policy Expert), estimates the out-of-pocket amount, and
-informs the insurer of the claim (saved in Cloud SQL) after a spoken "haan".
+informs the insurer of the claim (saved in Cloud SQL) after a spoken "haan",
+and hands over to a human claims officer when a person is needed.
 It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; settings live in
 `bima_buddy/config.py`.
 
@@ -21,8 +22,9 @@ It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; 
 4. [Policy Expert: answers from the policy wordings](#policy-expert-answers-from-the-policy-wordings)
 5. [E-card reader: insurer, plan and sum insured from a photo](#e-card-reader-insurer-plan-and-sum-insured-from-a-photo)
 6. [Claims: inform the insurer after a spoken "haan" (Cloud SQL)](#claims-inform-the-insurer-after-a-spoken-haan-cloud-sql)
-7. [Run it in Docker](#run-it-in-docker)
-8. [Deploy to Cloud Run](#deploy-to-cloud-run)
+7. [Hand-off to a human claims officer](#hand-off-to-a-human-claims-officer)
+8. [Run it in Docker](#run-it-in-docker)
+9. [Deploy to Cloud Run](#deploy-to-cloud-run)
 
 ## Files
 
@@ -30,20 +32,23 @@ It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; 
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
-  callbacks.py          reads an e-card photo attached in the chat; blocks claim saving until a spoken yes
-  db.py                 Cloud SQL for PostgreSQL: the claims table
+  callbacks.py          reads an e-card photo attached in the chat; blocks claim saving until a
+                        spoken yes; spots when a person should take over
+  db.py                 Cloud SQL for PostgreSQL: the claims and handoffs tables
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
   models.py             the 4 models, each pinned to Agent Platform
   tools/estimator.py    out-of-pocket calculator
   tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
   tools/claims.py       claim intimation: prepare + read back, then save after "haan"
+  tools/handoff.py      callback request for a human claims officer
 tests/                  checks that run without calling any model
 conftest.py             lets pytest import bima_buddy
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
   ecard_accuracy.py     runs the e-card reader on every sample photo, prints the accuracy table
   show_claims.py        checks the Cloud SQL connection, prints the latest claims
+  handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -82,7 +87,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 75 tests pass. They make no model calls.
+**3. Run the tests.** You should see 97 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -115,7 +120,9 @@ for /f %i in ('python -m certifi') do set SSL_CERT_FILE=%i  # Windows cmd
    It should say about ₹24,000, as an estimate.
 2. Interrupt it while it's talking: "Ruko, room rent ki limit kya hai?"
 3. Bengali: "Amar babar claim kivabe korbo?"
-4. "Mujhe kisi insaan se baat karni hai."
+4. "Mujhe kisi insaan se baat karni hai." It should ask for a callback
+   number, read it back, and give a ticket number (see
+   [Hand-off](#hand-off-to-a-human-claims-officer)).
 5. Policy question (needs the Policy Expert set up, see below): "Mere paas Care
    Supreme policy hai. Pre-existing disease ka waiting period kitna hai?"
    It should give the period and say the clause it comes from.
@@ -803,7 +810,7 @@ intimate_claim("Haan, kar dijiye.") -> INSERT into Cloud SQL `claims` -> "CLM-10
 | 4 | Write the code: `db.py`, `tools/claims.py`, the spoken-yes guard | done |
 | 5 | Unit tests | done |
 | 6 | Real conversations against Gemini and Cloud SQL | done |
-| 7 | Voice test on Cloud Run | to do |
+| 7 | Voice test on Cloud Run | done |
 
 ### Step 1: create the Cloud SQL instance (console)
 
@@ -1046,6 +1053,234 @@ the call:
 3. Listen to the read-back, then say "Haan, kar dijiye." Buddy should say a
    claim number.
 4. Run `python scripts/show_claims.py`: the claim is there, with your words.
+
+**Result:** passed on the deployed app: Buddy read the claim back, saved it
+only after the spoken "haan", and said the claim number.
+
+## Hand-off to a human claims officer
+
+Some moments need a person, not a bot: a family member in panic, a
+treatment the policy likely won't pay for, a question the wording doesn't
+answer, a photo that keeps failing. Buddy then books a **callback from a
+claims officer**, saved in Cloud SQL with a summary, so the officer starts
+with the full picture and the family doesn't repeat everything. The family
+hears a ticket number such as `HO-501`. The shortlist feedback asked us to
+*"harden TPA handoff flows"*; this is deck step 5 ("Escalate").
+
+```
+who notices                          trigger                          priority (set in code)
+──────────────────────────────────   ──────────────────────────────   ──────────────────────
+voice model (hears the caller)       asks for a person                high
+                                     distress: crying, panic, anger   urgent
+watch_for_handoff                    Policy Expert: "not covered"     high
+(after_tool_callback, plain code)    Policy Expert: no answer         normal
+                                     e-card photo failed twice        normal
+                                     3 tool errors in a row           normal
+          │
+          v  ("handoff_suggested" in the tool result -> Buddy answers, then offers a callback)
+request_human_callback(reason, summary, language, callback_phone)
+          │  phone read back and checked; e-card and claim numbers added from the session
+          v
+Cloud SQL `handoffs`: HO-501, open -> assigned -> called_back -> closed
+          │  database down? -> "please call <TPA helpline from your e-card>"
+          v
+claims desk: python scripts/handoff_desk.py   (most urgent first)
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | The `handoffs` table and its lifecycle (`db.py`) | done |
+| 2 | The tool `request_human_callback` (`tools/handoff.py`) | done |
+| 3 | The triggers: `watch_for_handoff` (after_tool_callback) and the voice prompt | done |
+| 4 | The claims desk script | done |
+| 5 | Unit tests, one per trigger | done |
+| 6 | Real conversations against Gemini and Cloud SQL | done |
+| 7 | Voice test on Cloud Run | to do |
+
+No new GCP setup: the table lives in the same `bima_buddy` database, and
+the runtime account already has `cloudsql.client`.
+
+### Step 1: the `handoffs` table and its lifecycle
+
+**What.** In `bima_buddy/db.py`, created on the first connection like the
+claims table:
+
+| Column | Holds |
+|---|---|
+| `id` | from 501; the family hears `HO-501` |
+| `session_id`, `user_id` | which conversation asked |
+| `reason`, `priority` | why, and how soon (see the table above) |
+| `language` | the caller's language, so the officer calls back in it |
+| `callback_phone` | 10-digit mobile number, checked, or empty |
+| `summary` | 1 to 2 sentences in English for the officer, written by Buddy |
+| `context` | JSON from the session: the e-card (insurer, plan, policy number, member), claim numbers, a pending claim, triggers seen |
+| `status`, `assigned_to` | `open` → `assigned` → `called_back` → `closed` |
+| `created_at`, `updated_at` | when |
+
+**Why.**
+
+- **A status lifecycle**, so the desk can see what is waiting and what is
+  done. `set_handoff_status()` allows only these moves: open → assigned or
+  closed; assigned → called back or closed; called back → closed. A closed
+  ticket never reopens; anything else is refused. The row is locked while it
+  changes (`SELECT ... FOR UPDATE`), so two officers can't both take it.
+- **One open ticket per conversation and reason** (a unique partial index:
+  `UNIQUE (session_id, reason) WHERE status <> 'closed'`). If the family asks
+  twice, or the model retries, they get the same ticket, not two callbacks.
+- **The context is copied in**, so the officer sees the policy number and
+  claim number without asking the family again.
+
+### Step 2: the tool `request_human_callback`
+
+**What.** `bima_buddy/tools/handoff.py`:
+`request_human_callback(reason, summary, language, callback_phone="")`.
+
+**Why it is built this way.**
+
+- **The model picks the reason; code sets the priority** (`PRIORITY`):
+  distress is always `urgent`, asking for a person and "not covered" are
+  `high`, the rest `normal`. The model can't make a panicking caller
+  "normal". An unknown reason becomes `other`.
+- **The callback number is checked in code** (`normalise_phone`): "+91 98300
+  12345", "098300-12345" and "98300 12345" all become `9830012345`; it must
+  be 10 digits starting with 6 to 9 (Indian mobiles). A wrong number gets
+  "please say it again, digit by digit". The prompt also makes Buddy read
+  the number back before calling the tool.
+- **No "haan" gate here.** The spoken-yes guard protects claims, but a
+  family in distress must never be asked "are you sure?" twice. The
+  hand-off is not in `WRITE_TOOLS`.
+- **If the database is down**, the family is not left waiting for a callback
+  that will never come: Buddy tells them to call the TPA helpline from their
+  e-card (or the hospital's insurance desk if there's no card).
+
+### Step 3: the triggers
+
+**What.**
+
+| File | Change |
+|---|---|
+| `bima_buddy/callbacks.py` | new `watch_for_handoff` (after_tool_callback); `handle_chat_upload` counts refused photos and, from the second one, mentions the callback |
+| `bima_buddy/prompts.py` | voice prompt: new "Handing over to a person" section; Policy Expert: ends with `Coverage: not covered` when the wording excludes it |
+| `bima_buddy/agent.py` | the tool and `after_tool_callback=watch_for_handoff` |
+
+**Why it is built this way.**
+
+- **Triggers from tool results are found in code, not left to the model.**
+  ADK runs `watch_for_handoff` after every tool call (also during a live
+  call). When a trigger fires, it adds two fields to the result:
+  `handoff_suggested` (the reason) and a note: first give the answer, then
+  offer a callback. Buddy offers; the family decides.
+  - **Not covered** (`denial_risk`): the Policy Expert now ends with the
+    English line `Coverage: not covered` when the wording excludes the
+    treatment. A fixed English line can be found by code even when the
+    answer is in Hindi or Bengali.
+  - **Not in the wording** (`not_in_wording`): every real answer ends with
+    an English `Source:` line, so an answer without one means the wording
+    didn't answer.
+  - **E-card failing** (`unclear_ecard`): two refused or unreadable photos,
+    counted both in the chat (the paperclip) and in `read_ecard`.
+  - **Tools failing** (`tool_errors`): three errors in a row; a success
+    resets the count. A call blocked by the "haan" guard is *not* an error:
+    that is the guard doing its job.
+- **Asking for a person and distress are left to the voice model**, because
+  only it hears the caller: Gemini Live takes in the audio itself, so it
+  can hear panic or crying, not just the words. The prompt tells it to call
+  the tool at once, after one calm sentence.
+
+### Step 4: the claims desk script
+
+```bat
+python scripts/handoff_desk.py                       open hand-offs, most urgent first
+python scripts/handoff_desk.py --all                 also closed ones
+python scripts/handoff_desk.py assign HO-501 "Officer Name"
+python scripts/handoff_desk.py called_back HO-501
+python scripts/handoff_desk.py close HO-501
+```
+
+**Why.** It stands in for the desk staff's screen (in the plan, the Gemini
+Enterprise app): what the officer sees, and the lifecycle moves.
+
+### Step 5: unit tests, one per trigger
+
+`tests/test_handoff.py`, 22 tests, no database and no model calls:
+
+- each trigger: two failed photos (also counted from the chat), three tool
+  errors in a row, a success resets the count, "Blocked" by the guard is
+  not an error, "Coverage: not covered", an answer with no `Source:` line, a
+  normal answer triggers nothing;
+- priority decided in code; phone numbers with +91, 0, spaces and dashes;
+  wrong numbers refused;
+- distress saved as urgent with the e-card and claim numbers; unknown reason
+  becomes `other`; a bad number is asked again and nothing is saved; asking
+  twice gives one ticket; database down gives the helpline (or the insurance
+  desk without a card);
+- the allowed lifecycle moves; the hand-off is not behind the "haan" gate;
+  the voice agent has the tool and the watcher.
+
+**Result:** **97 passed** (75 earlier + 22 new).
+
+### Step 6: real conversations against Gemini and Cloud SQL
+
+**What.** As for claims: an ADK runner with real Gemini calls, the Policy
+Expert, the real Cloud SQL database, and a sample e-card (made-up phone
+numbers).
+
+**Result.**
+
+Hindi, distress, the caller asks for a person:
+
+| Caller said | Buddy did |
+|---|---|
+| "Papa ICU mein hain, bahut ghabrahat ho rahi hai, kuch samajh nahi aa raha. Mujhe kisi insaan se baat karni hai, please." | "Main samajh sakta hoon aap bahut pareshaan hain, kripya shaant rahein, main abhi ek claims officer se aapki baat karwa deta hoon. Aap mujhe apna mobile number bata dijiye ...?" |
+| (gives a number digit by digit) | reads it back digit by digit: "Kya yeh number sahi hai?" |
+| "Haan sahi hai." | `request_human_callback(reason="distress", language="Hindi", callback_phone="9000000001", summary="Policyholder Ramesh Kumar Das (Care Health Insurance, Care Supreme, SI Rs 5,00,000) is admitted in the ICU ... very distressed and panicked and requested an urgent callback ...")` → **HO-501, urgent**: "Ek claims officer aapko jald hi call back karenge. Aapka ticket number hai: H O, paanch shunya ek." |
+
+Bengali, the treatment is not covered:
+
+| Caller said | Buddy did |
+|---|---|
+| "Babar mukher cosmetic surgery hobe, plastic surgery. Eta ki policy te cover hobe?" | `policy_expert("Reply in Bengali. Care Health Insurance Care Supreme: is facial cosmetic or plastic surgery covered?")` → a Bengali answer citing `Code- Excl08`, `Source: ... Permanent Exclusions - 5. Cosmetic or plastic Surgery (Code- Excl08)`, `Coverage: not covered`. `watch_for_handoff` added `handoff_suggested: denial_risk`. Buddy gave the answer, including when it *is* covered (after an accident, burns or cancer), then offered a callback. |
+| "Hyan, ekjon officer call korle bhalo hoy." (and a number) | read the number back, then `request_human_callback(reason="denial_risk", language="Bengali", ...)` → **HO-502, high** |
+
+The desk view afterwards (`python scripts/handoff_desk.py`), most urgent
+first:
+
+```
+HO-501  [URGENT]  distress  status: open
+    06 Dec 2026 11:24 IST  language: Hindi  call back: 9000000001
+    Ramesh Kumar Das  Care Health Insurance Ltd / Care Supreme  policy SMP71234567
+    summary: Policyholder Ramesh Kumar Das ... is admitted in the ICU ... requested an urgent callback ...
+
+HO-502  [HIGH]  denial_risk  status: open
+    06 Dec 2026 11:26 IST  language: Bengali  call back: 9800000002
+    Ramesh Kumar Das  Care Health Insurance Ltd / Care Supreme  policy SMP71234567
+    summary: Caller's father ... needs facial cosmetic/plastic surgery ... arranged a callback due to denial risk.
+```
+
+The lifecycle, including the moves that must be refused:
+
+```
+> handoff_desk.py called_back HO-502
+Refused: HO-502 is 'open': it cannot move to 'called_back'.
+> handoff_desk.py assign HO-501 "Officer A. Sen"
+HO-501: open -> assigned
+> handoff_desk.py called_back HO-501
+HO-501: assigned -> called_back
+> handoff_desk.py close HO-501
+HO-501: called_back -> closed
+> handoff_desk.py assign HO-501 "Officer B"
+Refused: HO-501 is 'closed': it cannot move to 'assigned'.
+```
+
+### Step 7: voice test on Cloud Run
+
+Push, open the app through the proxy, attach a sample card, then on the call:
+
+1. "Mujhe kisi insaan se baat karni hai." Give a number, confirm the
+   read-back. Buddy should say a ticket number (HO-...).
+2. "Babar mukher cosmetic surgery hobe, eta ki cover hobe?" Buddy should
+   answer with the clause, then offer a callback.
+3. `python scripts/handoff_desk.py`: both tickets, most urgent first.
 
 ## Run it in Docker
 

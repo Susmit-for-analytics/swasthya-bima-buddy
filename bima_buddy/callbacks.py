@@ -6,6 +6,11 @@ photo in the adk web chat.
 require_spoken_yes (before_tool_callback): write tools (intimate_claim) run
 only after the claim was read back and the caller clearly said yes.
 
+watch_for_handoff (after_tool_callback): spots, in tool results, when a
+person should take over (e-card failing, tools failing, the policy likely
+does not cover it, the wording has no answer) and adds "handoff_suggested"
+to the result, so Buddy offers a callback from a claims officer.
+
 In adk web, a call (phone button) carries only audio. A file attached with
 the paperclip is sent as a normal chat message instead, even during a call,
 and our Live voice model cannot answer chat messages. So this
@@ -34,8 +39,16 @@ from .tools.claims import MIN_READBACK_SECONDS, caller_said_yes
 from .tools.ecard import ECARD_ARTIFACT, read_photo, save_card_to_state
 
 # Tools that change something outside the conversation (a database row now;
-# email and hand-off later). They need a read-back and a spoken yes first.
+# email later). They need a read-back and a spoken yes first. The hand-off
+# is not one: a family in distress must never be asked to confirm twice.
 WRITE_TOOLS = {"intimate_claim"}
+
+# Hand-off triggers from tool results.
+ECARD_FAILURES_FOR_HANDOFF = 2   # photo refused or unreadable this many times
+TOOL_ERRORS_FOR_HANDOFF = 3      # tool errors in a row
+# The Policy Expert ends with this English line when the wording excludes
+# the treatment or does not cover it (see POLICY_EXPERT_INSTRUCTION).
+NOT_COVERED_MARK = "Coverage: not covered"
 
 FIELD_LABELS = {
     "insurer": "Insurer",
@@ -98,7 +111,15 @@ async def handle_chat_upload(callback_context: CallbackContext) -> types.Content
     result = await read_photo(photo.data, photo.mime_type)
     if result["status"] != "success":
         # Not saved: a blurry retake must not replace a good card read earlier.
-        return _reply(result["ask_caller"])
+        failures = callback_context.state.get("ecard_failures", 0) + 1
+        callback_context.state["ecard_failures"] = failures
+        reply = result["ask_caller"]
+        if failures >= ECARD_FAILURES_FOR_HANDOFF:
+            reply += (
+                " If the photo keeps failing, you can read the details to Buddy on the "
+                "call, or ask Buddy for a callback from a claims officer."
+            )
+        return _reply(reply)
     await callback_context.save_artifact(
         ECARD_ARTIFACT, types.Part(inline_data=types.Blob(data=photo.data, mime_type=photo.mime_type))
     )
@@ -142,3 +163,69 @@ def require_spoken_yes(tool: BaseTool, args: dict, tool_context: ToolContext) ->
             ),
         }
     return None
+
+
+def _handoff_reason(tool_name: str, response, state) -> str | None:
+    """Which hand-off trigger, if any, this tool result fires."""
+    if tool_name == "policy_expert":
+        text = response.get("result", "") if isinstance(response, dict) else str(response or "")
+        if NOT_COVERED_MARK.casefold() in text.casefold():
+            return "denial_risk"
+        if "source:" not in text.casefold():  # the wording did not answer
+            return "not_in_wording"
+        return None
+
+    if not isinstance(response, dict):
+        return None
+    if response.get("status") != "error":
+        state["tool_errors_in_a_row"] = 0
+        return None
+    if str(response.get("error_message", "")).startswith("Blocked"):
+        return None  # the spoken-yes guard did its job: not a failure
+
+    errors = state.get("tool_errors_in_a_row", 0) + 1
+    state["tool_errors_in_a_row"] = errors
+    if tool_name == "read_ecard" and "attached" not in response.get("error_message", ""):
+        failures = state.get("ecard_failures", 0) + 1  # blurry or unreadable photo
+        state["ecard_failures"] = failures
+        if failures >= ECARD_FAILURES_FOR_HANDOFF:
+            return "unclear_ecard"
+    if tool_name == "read_ecard" and state.get("ecard_failures", 0) >= ECARD_FAILURES_FOR_HANDOFF:
+        return "unclear_ecard"  # photos already failed in the chat
+    if errors >= TOOL_ERRORS_FOR_HANDOFF:
+        return "tool_errors"
+    return None
+
+
+def watch_for_handoff(tool: BaseTool, args: dict, tool_context: ToolContext, tool_response) -> dict | None:
+    """after_tool_callback: suggests a human hand-off when a tool result calls for one.
+
+    Triggers (the reason names match request_human_callback):
+      - unclear_ecard: the e-card photo was refused or unreadable twice;
+      - tool_errors: three tool errors in a row;
+      - denial_risk: the Policy Expert says the treatment is not covered;
+      - not_in_wording: the Policy Expert found no answer (no "Source:" line).
+    Asking for a person and distress are heard by the voice model itself,
+    which calls request_human_callback directly.
+
+    Returns:
+        None to keep the result as it is, or the result with
+        "handoff_suggested" (the reason) and a note for the model.
+    """
+    if tool.name == "request_human_callback":
+        return None
+    state = tool_context.state
+    reason = _handoff_reason(tool.name, tool_response, state)
+    if reason is None:
+        return None
+    state["handoff_triggers"] = list(state.get("handoff_triggers") or []) + [reason]
+    hint = {
+        "handoff_suggested": reason,
+        "handoff_note": (
+            "First tell the caller the answer above. Then offer a callback from a "
+            f"claims officer; if they agree, call request_human_callback with reason '{reason}'."
+        ),
+    }
+    if isinstance(tool_response, dict):
+        return tool_response | hint
+    return {"result": tool_response} | hint
