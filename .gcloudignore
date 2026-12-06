@@ -6,6 +6,7 @@
 .github/
 tests/
 scripts/
+desk_runtime/
 
 # Everything in .gitignore too: the venv, caches, .env, CLAUDE.md.
 #!include:.gitignore

@@ -11,7 +11,8 @@ e-card from a photo, answers policy questions from the insurers' own wordings
 with the clause (the Policy Expert), estimates the out-of-pocket amount, and
 informs the insurer of the claim (saved in Cloud SQL) after a spoken "haan",
 and hands over to a human claims officer when a person is needed.
-It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; settings live in
+It runs locally, in Docker, and on Cloud Run. Hospital and insurer staff
+use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same data. All models run on Agent Platform; settings live in
 `bima_buddy/config.py`.
 
 ## Contents
@@ -25,6 +26,8 @@ It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; 
 7. [Hand-off to a human claims officer](#hand-off-to-a-human-claims-officer)
 8. [Run it in Docker](#run-it-in-docker)
 9. [Deploy to Cloud Run](#deploy-to-cloud-run)
+10. [Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)](#claims-desk-the-same-brain-for-hospital-and-insurer-staff-agent-runtime--gemini-enterprise)
+11. [Insights for insurers: BigQuery, inside Gemini Enterprise](#insights-for-insurers-bigquery-inside-gemini-enterprise)
 
 ## Files
 
@@ -42,13 +45,19 @@ bima_buddy/             the agent package
   tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
   tools/claims.py       claim intimation: prepare + read back, then save after "haan"
   tools/handoff.py      callback request for a human claims officer
+claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 Hydrogen)
+  agent.py, tools.py, prompts.py
+  insights.py           Insights agent: BigQuery analytics for insurers (read-only)
+desk_runtime/           deploy folder for Agent Runtime (Dockerfile, manifest, FastAPI app)
 tests/                  checks that run without calling any model
-conftest.py             lets pytest import bima_buddy
+conftest.py             lets pytest import bima_buddy and claims_desk
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
   ecard_accuracy.py     runs the e-card reader on every sample photo, prints the accuracy table
   show_claims.py        checks the Cloud SQL connection, prints the latest claims
   handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
+  deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
+  load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -87,7 +96,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 97 tests pass. They make no model calls.
+**3. Run the tests.** You should see 109 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -1095,7 +1104,7 @@ claims desk: python scripts/handoff_desk.py   (most urgent first)
 | 4 | The claims desk script | done |
 | 5 | Unit tests, one per trigger | done |
 | 6 | Real conversations against Gemini and Cloud SQL | done |
-| 7 | Voice test on Cloud Run | to do |
+| 7 | Voice test on Cloud Run | done |
 
 No new GCP setup: the table lives in the same `bima_buddy` database, and
 the runtime account already has `cloudsql.client`.
@@ -1281,6 +1290,9 @@ Push, open the app through the proxy, attach a sample card, then on the call:
 2. "Babar mukher cosmetic surgery hobe, eta ki cover hobe?" Buddy should
    answer with the clause, then offer a callback.
 3. `python scripts/handoff_desk.py`: both tickets, most urgent first.
+
+**Result:** done on 6 Dec 2026. Buddy raised the tickets on the deployed
+service, and the desk script listed them most urgent first.
 
 ## Run it in Docker
 
@@ -1708,3 +1720,442 @@ git push
 **4c. Watch it.** Open the **Actions** tab on GitHub. The run shows two jobs,
 `test` then `deploy`; click one to see each step's log. When `deploy`
 finishes, test the new revision through the proxy as in Step 2.
+
+## Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)
+
+The family talks to Buddy on a voice call. The hospital insurance desk and
+the insurer's claims officers need the other side of the same work: who is
+waiting for a callback, which claims came in today, what a clause says, what
+the family will pay. The **Claims Desk** is a text agent for them, on
+**Gemini 4 Hydrogen**. It reads the same Cloud SQL tables the voice agent
+writes and reuses the same Policy Expert and estimator. That is the deck's
+"one brain, two channels": families on voice, staff in the **Gemini
+Enterprise** app they already use at work.
+
+```
+family (voice, Cloud Run)                     desk staff (Gemini Enterprise app)
+  Buddy: Gemini 3.8 Live                        Claims Desk: Gemini 4 Hydrogen (Agent Runtime)
+    │ prepare_claim / intimate_claim              │ open_handoffs   update_handoff   recent_claims
+    │ request_human_callback                      │ AgentTool(policy_expert)   estimate_out_of_pocket
+    v                                             v
+  ──────────────── Cloud SQL: claims, handoffs (same rows) ─────────────────
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | The desk agent (`claims_desk/`) and its tools | done |
+| 2 | Unit tests | done |
+| 3 | Deploy to Agent Runtime (`scripts/deploy_desk.py`) | done |
+| 4 | Test the deployed agent | done |
+| 5 | Create a Gemini Enterprise app | done |
+| 6 | Register the desk in the app (`agents-cli publish gemini-enterprise`) | done |
+| 7 | Test in the Gemini Enterprise app | done |
+| 8 | Deploy the desk from GitHub Actions too | done |
+
+### Step 1: the desk agent
+
+**What:** `claims_desk/agent.py` is an `LlmAgent` on Gemini 4 Hydrogen with
+five tools:
+
+| Tool | What it does |
+|---|---|
+| `open_handoffs` | the callback queue from Cloud SQL, most urgent first, with patient, insurer, plan, policy and the family's summary |
+| `update_handoff` | `assign` (to a named officer), `called_back`, `close`; the lifecycle rules in `db.py` refuse wrong moves |
+| `recent_claims` | the latest claim intimations, with the family's exact words of consent |
+| `policy_expert` | the same Agent Search sub-agent the voice agent uses (asked to reply in English) |
+| `estimate_out_of_pocket` | the same deterministic calculator |
+
+The prompt (`claims_desk/prompts.py`) asks for tables, amounts in Indian
+format (₹1,20,000), and a **next best action** line for every ticket (for
+example "call now, start calm" for distress, "explain the exclusion, offer
+the grievance route" for a denial risk). It replies in the staff member's
+language and never promises approval.
+
+**Why:** no new data store and no copy of the logic. The desk sees exactly
+what the family's call saved, the moment it was saved.
+
+### Step 2: unit tests
+
+`tests/test_claims_desk.py`: 5 tests with a fake database (queue flattening,
+IST times, action and officer checks, ticket parsing, claims list).
+
+**Result:** **102 passed** (97 earlier + 5 new).
+
+### Step 3: deploy to Agent Runtime
+
+**Why Agent Runtime:** Gemini Enterprise calls an ADK agent on Agent Runtime
+natively (`:streamQuery`), with Google sign-in end to end; no public URL and
+no extra auth code. Scaling, sessions and the A2A agent card come with it.
+
+**What:** Agent Runtime builds a container from a folder with a `Dockerfile`
+and an `agents-cli-manifest.yaml`. That folder is `desk_runtime/`:
+
+```
+desk_runtime/
+  Dockerfile                python:3.12-slim, non-root, uvicorn app.fast_api_app:app on 8080
+  agents-cli-manifest.yaml  name bima-claims-desk, region us-central1, ADK, A2A on
+  requirements.txt          our packages + the Agent Runtime extras (a2a-sdk, agentplatform)
+  app/agent.py              App(name="app", root_agent=claims_desk.agent.root_agent)
+  app/fast_api_app.py       ADK FastAPI app + A2A routes (/a2a/app) + the
+                            reasoning-engine routes Gemini Enterprise calls
+  app/app_utils/            unchanged helpers from the agents-cli template
+```
+
+`claims_desk/` and `bima_buddy/` live at the repo root (the voice app uses
+`bima_buddy/` too), so `scripts/deploy_desk.py` copies them into
+`desk_runtime/` (git-ignored copies) and runs `agents-cli deploy` there. It
+runs as the same service account as Cloud Run, `bima-buddy-sa`, which
+already has every role the desk needs (Gemini, Cloud SQL, Secret Manager,
+Agent Search, logs, traces). The database password still comes from the
+Secret Manager API, not from an environment variable.
+
+One-time: install agents-cli (`uv tool install google-agents-cli`, version
+1.17 or later). Then, from the project root:
+
+```bash
+python scripts/deploy_desk.py            # copy + deploy, 5 to 10 minutes
+python scripts/deploy_desk.py --status   # if the command timed out: the deploy keeps going
+```
+
+**Result:**
+
+```
+Creating agent: bima-claims-desk (this can take a few minutes)...
+Agent Runtime ID written to deployment_metadata.json
+Writing the agent card to Agent Registry...
+Deployment successful!
+Agent Card URL: https://us-central1-aiplatform.googleapis.com/reasoningEngines/v1/projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID/api/a2a/app/.well-known/agent-card.json
+Agent Runtime ID: projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID
+Service Account: bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com
+```
+
+The ID is saved in `desk_runtime/deployment_metadata.json` (git-ignored);
+Step 6 reads it from there.
+
+### Step 4: test the deployed agent
+
+```bash
+cd desk_runtime
+agents-cli run --url https://us-central1-aiplatform.googleapis.com/v1/projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID --mode adk "Show me the callback queue."
+```
+
+The very first call after the deploy failed with `403 aiplatform.sessions.get`
+on the session it had just created; the same call a few seconds later
+worked. The service account's `roles/aiplatform.user` already has that
+permission, so nothing changed. If you see it, wait a minute and retry.
+
+**Result** (real answers from Agent Runtime; phone number and patient are
+from a synthetic test card):
+
+*"Show me the callback queue."* (Cloud SQL; HO-505 came from a Bengali voice test on Cloud Run)
+
+```
+| Ticket | Priority | Reason   | Patient     | Insurer & Plan                                    | Language | Status |
+| HO-505 | urgent   | distress | Arjun Mehta | Aditya Birla Health Insurance – Activ Health ...  | Bengali  | open   |
+
+HO-505 — Next best action: Call 80000000xx immediately in Bengali; start calm to de-escalate
+distress, then assist with the urgent facial and hand burn surgery coverage query.
+```
+
+*"Is cosmetic surgery covered under ICICI Lombard Health AdvantEdge?"* (Agent Search)
+
+```
+Under ICICI Lombard Health AdvantEdge, expenses for cosmetic or plastic surgery or any
+treatment to change appearance are not covered (excluded). It is only covered if required
+for reconstruction following an accident, burn(s), or cancer, or as part of medically
+necessary treatment ...
+Source: ICICI Lombard, Health AdvantEdge Policy Wordings, clause i. Standard Exclusions -
+9. Cosmetic or plastic Surgery
+```
+
+*"Aaj kaun se claims aaye hain?"* (Hinglish in, Hindi out, Cloud SQL)
+
+```
+06 Dec 2026 ko 3 claim intimations aaye hain:
+| Claim Number | Insurer aur Plan                     | Hospital               | Reason             | Family ki Consent               |
+| CLM-1003     | National – National Mediclaim Policy | Fortis, Salt Lake      | gallbladder stone  | "Haan, de dijiye"               |
+| CLM-1002     | SBI General – Retail Health          | ILS Hospital, Dum Dum  | knee replacement   | "হ্যাঁ, প্রসেস স্টার্ট করুন।"   |
+| CLM-1001     | Care Health – Care Supreme           | City Hospital Salt Lake| dengue             | "Haan, kar dijiye."             |
+Sabhi claims ka status abhi `intimated` hai.
+```
+
+The claims were raised by voice on Cloud Run; the desk on Agent Runtime
+sees the same rows, with the family's consent in their own words and script.
+
+### Step 5: create a Gemini Enterprise app
+
+Console → **Gemini Enterprise** → **Create a new app**: name
+`Bima Claims Desk`, location **global**.
+
+**Result:** "App created successfully", on the 30-day free trial of Gemini
+Enterprise. Its full name is
+`projects/PROJECT_NUMBER/locations/global/collections/default_collection/engines/APP_ID`.
+
+### Step 6: register the desk in the app
+
+```bash
+cd desk_runtime
+agents-cli publish gemini-enterprise --list --project-id PROJECT_ID --project-number PROJECT_NUMBER
+agents-cli publish gemini-enterprise --registration-type adk --project-id PROJECT_ID --project-number PROJECT_NUMBER --gemini-enterprise-app-id projects/PROJECT_NUMBER/locations/global/collections/default_collection/engines/APP_ID --display-name "Bima Claims Desk" --description "Hospital insurance desk for health-insurance claims in India: callback queue, claim intimations, policy clauses with citations, out-of-pocket estimates." --tool-description "Shows the callback queue and recent claim intimations from Cloud SQL, updates hand-off tickets, answers policy questions with the clause, and estimates what the family will pay."
+```
+
+**ADK registration:** Gemini Enterprise calls the agent on Agent Runtime
+directly (`:streamQuery`); the Agent Runtime ID comes from
+`deployment_metadata.json`. Its service agent
+(`service-PROJECT_NUMBER@gcp-sa-discoveryengine...`) already has
+`roles/discoveryengine.serviceAgent`, which includes
+`aiplatform.reasoningEngines.query`, so no IAM change was needed.
+
+**On Windows, pass `--project-number`.** Without it agents-cli 1.17 runs
+`gcloud projects describe ... '--format=value(projectNumber)'` with single
+quotes, which cmd hands to gcloud as-is, and stops with
+`Could not resolve project number`. (Find the number with
+`gcloud projects describe PROJECT_ID`.)
+
+**Result:**
+
+```
+→ ADK registration mode
+Using Agent Runtime ID from metadata: projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID
+Registering agent with Gemini...
+  No matching agent found; creating a new registration.
+✅ Successfully created agent registration!
+   Agent Name: projects/PROJECT_NUMBER/locations/global/collections/default_collection/engines/APP_ID/assistants/default_assistant/agents/AGENT_ID
+```
+
+Running it again updates the same registration instead of adding a second one.
+
+### Step 7: test in the Gemini Enterprise app
+
+Open the app (**Open preview** on its page), choose **Bima Claims Desk**
+under Agents.
+
+**Result:** the queue showed HO-505 (urgent, distress, Bengali) with its
+next best action; "Assign HO-505 to Officer Roy" moved it to `assigned`;
+the ICICI cosmetic-surgery question came back "not covered" with
+`Source: ... Standard Exclusions, 9 (Cosmetic or plastic Surgery)`; the
+Hinglish claims question used `recent_claims`. The same answers as on Agent
+Runtime directly, now inside the app desk staff use.
+
+### Step 8: deploy the desk from GitHub Actions too
+
+**What:** `.github/workflows/deploy.yml` has a third job, `deploy-desk`. After
+the tests pass on a push to `main`, it runs next to the Cloud Run deploy:
+installs agents-cli, logs in with Workload Identity Federation as the same
+`deployer` service account, and runs `python scripts/deploy_desk.py --ci`.
+
+**Why it updates and never duplicates:** `deployment_metadata.json` (the
+agent's ID) is not in git. So the script looks up the Agent Runtime agent
+named `bima-claims-desk` through the API, writes its ID into
+`deployment_metadata.json`, and passes `--update-only`. A push replaces the
+code of the same agent; the Gemini Enterprise registration keeps pointing at
+it. If the agent does not exist, `--ci` stops with an error instead of
+creating a new one.
+
+**One-time:** the deployer needs one more role to update Agent Runtime:
+
+```bash
+gcloud projects add-iam-policy-binding PROJECT_ID --member=serviceAccount:deployer@PROJECT_ID.iam.gserviceaccount.com --role=roles/aiplatform.user
+```
+
+It can already act as `bima-buddy-sa` (Service Account User, from the Cloud
+Run setup), which the desk runs as.
+
+**Result:** after the push, the Actions run shows three jobs: `test`, then
+`deploy` and `deploy-desk` side by side.
+
+## Insights for insurers: BigQuery, inside Gemini Enterprise
+
+**What:** insurer and TPA staff ask the same Claims Desk questions about
+*patterns* across many family conversations: "Which clauses do families
+misunderstand most?", "Language mix this week?", "Any unusual days?",
+"Forecast next week's volume". The desk hands these to an **Insights
+agent** (Gemini 4 Hydrogen) that answers from BigQuery with ADK's
+`BigQueryToolset`: `execute_sql`, `ask_data_insights` (Conversational
+Analytics API), `forecast` (AI.FORECAST) and `detect_anomalies`
+(ARIMA_PLUS).
+
+**Why:** this is the deck's "Insights for insurers, inside Gemini
+Enterprise" (slide 4) and the business-impact story: the insurer sees which
+clauses confuse families, where hand-offs pile up, and what each language
+needs, and can fix the wording or the explainer before the next family asks.
+
+```
+Cloud SQL (claims, handoffs) ──┐  scripts/load_insights.py: drops names, phones,
+synthetic demo history ────────┴─ policy numbers, hospitals; one row per conversation
+                                   v
+BigQuery  bima_insights.conversations  +  view daily_volume
+                                   ^  read-only (dataset Data Viewer + PROTECTED write mode)
+Insights agent ── AgentTool ── Claims Desk ── Gemini Enterprise app
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | GCP setup: 2 APIs, 2 roles | done |
+| 2 | Load anonymised conversations into BigQuery | done |
+| 3 | The Insights agent, wired into the Claims Desk | done |
+| 4 | Unit tests | done |
+| 5 | Real questions against BigQuery and Gemini | done |
+| 6 | Redeploy the desk, test in Gemini Enterprise | done |
+
+### Step 1: GCP setup
+
+```bash
+gcloud services enable bigquery.googleapis.com geminidataanalytics.googleapis.com
+gcloud projects add-iam-policy-binding PROJECT_ID --member=serviceAccount:bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --role=roles/bigquery.jobUser
+gcloud projects add-iam-policy-binding PROJECT_ID --member=serviceAccount:bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --role=roles/geminidataanalytics.dataAgentStatelessUser
+```
+
+`bigquery.jobUser` lets the service account run queries; it does not give
+access to any data. Data access is granted on the one dataset only (Step 2).
+`dataAgentStatelessUser` is for `ask_data_insights`. The service account now
+has 8 roles.
+
+### Step 2: load the anonymised conversations
+
+`scripts/load_insights.py` creates the dataset `bima_insights` (location US)
+with one table and one view:
+
+| Object | What is in it |
+|---|---|
+| `conversations` | one row per conversation: day, language, insurer, plan, topic, clause, coverage outcome, `misunderstood`, estimate, claim intimated, hand-off reason and priority, minutes, resolved at first contact, `source` |
+| `daily_volume` (view) | per day and language: conversations, room-rent questions, hand-offs, claims, first-contact resolution |
+
+Two sources, marked in `source`:
+- **live:** every claim and hand-off Buddy saved in Cloud SQL. The loader
+  drops the name, phone, policy number, hospital and summary *before*
+  BigQuery sees the row.
+- **synthetic:** 60 days of made-up history (fixed seed, same every run),
+  so trends, forecasts and anomaly checks have enough days. It grows over the
+  period (pilot hospitals joining), dips at weekends, and has one planted
+  spike: 24 Nov 2026, Bengali callers asking about room rent. Every answer
+  ends with a line saying how much of the data is synthetic.
+
+The clause column holds topic headings found in the wordings (for example
+"Room rent limit and proportionate deduction"), not clause numbers.
+
+```bash
+pip install -r requirements.txt     # adds google-cloud-bigquery
+python scripts/load_insights.py
+```
+
+**Result:**
+
+```
+dataset PROJECT_ID.bima_insights (US)
+rows: 1177 synthetic + 8 live (from Cloud SQL)
+loaded 1185 rows into PROJECT_ID.bima_insights.conversations
+view PROJECT_ID.bima_insights.daily_volume
+read access on the dataset: bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com
+```
+
+### Step 3: the Insights agent
+
+`claims_desk/insights.py`: an `LlmAgent` with `BigQueryToolset` limited to 5
+tools (`execute_sql`, `get_table_info`, `ask_data_insights`, `forecast`,
+`detect_anomalies`). The desk calls it as `AgentTool(insights_agent)`; the
+desk prompt sends it every question about trends, mix, forecasts or unusual
+days.
+
+Guardrails, in code, not only in the prompt:
+
+| Guard | How |
+|---|---|
+| Cannot change data | the service account can only *read* this dataset (BigQuery Data Viewer on it); the toolset runs in `WriteMode.PROTECTED`, which allows SELECTs plus temporary objects in the tool's own BigQuery session (the ARIMA model `detect_anomalies` trains) |
+| Cannot browse other data | only the 5 tools; no `search_catalog`; compute pinned to this project |
+| Cost cap | `maximum_bytes_billed` = 1 GB per query; at most 50 rows back |
+| No personal data | the table has no name, phone, policy number or hospital column |
+
+The prompt (`insights_instruction` in `claims_desk/prompts.py`) describes the
+columns, says which tool to use when, uses complete days only for trends
+(`day < CURRENT_DATE('Asia/Kolkata')`), and asks for: answer, table, one
+"What to do:" line for the insurer, and the "Data: N conversations, M
+synthetic" line. Thinking is set to LOW: the SQL is simple and staff are
+waiting.
+
+### Step 4: unit tests
+
+`tests/test_insights.py`: 7 tests: the desk routes to insights; PROTECTED
+mode and the cost cap; exactly the 5 tools; the prompt names the dataset and
+the complete-days rule; no personal columns; synthetic history is the same
+every run and has the spike; live rows lose names, phones, policy numbers,
+hospitals and summaries.
+
+**Result:** **109 passed** (102 earlier + 7 new).
+
+### Step 5: real questions
+
+Run locally through the whole desk (`InMemoryRunner`), real BigQuery and
+Gemini:
+
+*"Which clauses do families misunderstand most? Top 5."* (one `execute_sql`, 13 s)
+
+```
+| Clause                                       | Misunderstood conversations | Share of misunderstood |
+| Room rent limit and proportionate deduction  | 124 | 35.2% |
+| Non-payable items (consumables, gloves, PPE) |  56 | 15.9% |
+| Pre-existing disease waiting period          |  50 | 14.2% |
+| Co-payment                                   |  38 | 10.8% |
+| Cashless and reimbursement claim procedure   |  23 |  6.5% |
+What to do: Add a plain-language explainer with a worked rupee example showing how choosing a
+higher room category triggers proportionate deductions across the entire hospital bill.
+Data: 1,185 conversations, 1,177 of them synthetic demo history.
+```
+
+*"Were there any unusual days?"* (`detect_anomalies`, 41 s): it found the
+planted spike.
+
+```
+| 2026-11-24 | 62 | expected 18.4 – 26.3 | 100.0% | Major spike; 66.1% were room_rent questions |
+| 2026-11-18 | 16 | expected 17.5 – 25.4 |  99.3% | Lower volume than expected |
+```
+
+*"Forecast total conversations per day for the next 7 days."* (`forecast`, 24 s)
+
+```
+| 2026-12-07 (Mon) | 17.7 | 7.1 – 28.2 |   ...   | 2026-12-12 (Sat) | 13.5 | 4.6 – 23.6 |
+What to do: Schedule full TPA hand-off coverage Monday–Friday ...
+```
+
+*"For which insurer and topic combinations do families most often need a
+human hand-off?"* (`ask_data_insights`, 29 s): the Conversational
+Analytics API wrote and ran its own query:
+
+```
+| Care Health Insurance Ltd       | non_payable_items  | 13 | 38.2% | denial_risk (13) |
+| National Insurance Co. Ltd      | non_payable_items  | 11 | 57.9% | denial_risk (9)  |
+| ICICI Lombard General Insurance | cosmetic_exclusion |  8 | 66.7% | denial_risk (8)  |
+```
+
+Two fixes came out of these runs:
+- The first anomaly run flagged *today* (8 live rows, day still in progress)
+  as unusual. The prompt now uses complete days only.
+- The first runs took 69 to 110 s: the agent ran a separate count query for
+  the Data line, and Hydrogen thought at full depth. With "compute the totals
+  in the same query" and thinking LOW, the clause question went from 69 s to
+  13 s.
+
+Also seen: once the model tried `CREATE TEMP MODEL` through `execute_sql`;
+PROTECTED mode refused it (`Protected write mode only supports SELECT
+statements...`) and the model fell back to `detect_anomalies`.
+
+### Step 6: redeploy the desk, test in Gemini Enterprise
+
+```bash
+python scripts/deploy_desk.py
+```
+
+The registration in Gemini Enterprise points at the same Agent Runtime
+resource, so it picks up the new version without re-publishing.
+
+**Result** (exported from the Gemini Enterprise chat, 6 Dec 2026):
+
+| Asked in Gemini Enterprise | Answer (first line) |
+|---|---|
+| "Which clauses do families misunderstand most?" | Room rent limit and proportionate deduction (124 conversations, 46.1% of questions on this topic), then non-payable items (49.6%) and the pre-existing disease waiting period (40.7%); table of all 10 clauses |
+| "Were there any unusual days in the last two months?" | 3 unusual days; 24 Nov 2026 a major spike (62 vs expected 18.4–26.3), 66.1% room-rent questions |
+| "Forecast total conversations per day for next week" | 17.7 to 23.6 a day, about 152 in total, weekdays higher; table with 95% intervals |
+| "Is hafte language mix kya hai?" | in Hindi: Hindi 39.1%, Bengali 31.1%, Hinglish 16.6%, English 13.2% (151 conversations, 143 synthetic) |
+
+Each answer ended with its "What to do:" line and the "Data: ... synthetic
+demo history" line.

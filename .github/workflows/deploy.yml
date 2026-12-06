@@ -1,5 +1,8 @@
-# Runs the tests on every push and pull request, and deploys to Cloud Run
-# when a push to main passes them.
+# Runs the tests on every push and pull request. When a push to main passes
+# them, two deploys run side by side:
+#   deploy       the voice agent (bima_buddy) to Cloud Run
+#   deploy-desk  the Claims Desk (claims_desk + Insights) to Agent Runtime,
+#                which the Gemini Enterprise app calls
 #
 # GitHub logs in to Google Cloud with Workload Identity Federation: no key is
 # stored anywhere. It needs three repository variables (Settings > Secrets and
@@ -64,5 +67,37 @@ jobs:
 
       - name: Deploy to Cloud Run
         run: bash deploy.sh
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+
+  deploy-desk:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install agents-cli
+        run: pip install google-agents-cli==1.17.0
+
+      - name: Log in to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SA }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v3
+
+      # Updates the existing bima-claims-desk agent in place (5 to 10 minutes);
+      # --ci refuses to create a second one.
+      - name: Deploy the Claims Desk to Agent Runtime
+        run: python scripts/deploy_desk.py --ci
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}

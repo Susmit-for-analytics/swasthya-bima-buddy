@@ -1,0 +1,8 @@
+# What agents-cli deploy uploads to Agent Runtime. Unlike .gitignore, the
+# copied bima_buddy/ and claims_desk/ packages ARE uploaded.
+.gitignore
+.gcloudignore
+deployment_metadata.json
+__pycache__/
+*.pyc
+.env

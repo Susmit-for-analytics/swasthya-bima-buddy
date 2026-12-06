@@ -53,6 +53,9 @@ class Settings:
     db_name: str
     db_user: str
     db_password_secret: str  # name of the secret in Secret Manager
+    # BigQuery dataset with the anonymised conversation records (Insights agent).
+    insights_dataset: str
+    insights_location: str
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -90,6 +93,8 @@ def get_settings() -> Settings:
         db_name=os.getenv("DB_NAME", "bima_buddy"),
         db_user=os.getenv("DB_USER", "bima_app"),
         db_password_secret=os.getenv("DB_PASSWORD_SECRET", "bima-buddy-db-password"),
+        insights_dataset=os.getenv("INSIGHTS_DATASET", "bima_insights"),
+        insights_location=os.getenv("INSIGHTS_LOCATION", "US"),
     )
 
 

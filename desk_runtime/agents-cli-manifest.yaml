@@ -1,0 +1,17 @@
+name: "bima-claims-desk"
+acli_version: "1.17.0"
+agent_directory: "app"
+region: 'us-central1'
+base_template: "adk_python"
+language: "python"
+framework: "google-adk"
+create_params:
+  root_agent_name: "claims_desk"
+  app_name: "app"
+  deployment_target: "agent_runtime"
+  session_type: "in_memory"
+  cicd_runner: "skip"
+  is_a2a: true
+  agent_gateway: false
+  agent_runtime:
+    identity_default: "service_account"

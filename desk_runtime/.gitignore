@@ -1,0 +1,8 @@
+# Copied in by scripts/deploy_desk.py at deploy time; the source of truth is the repo root.
+/bima_buddy/
+/claims_desk/
+# Written by agents-cli deploy: holds the project's Agent Runtime resource name.
+deployment_metadata.json
+__pycache__/
+*.pyc
+.env
