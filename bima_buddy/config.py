@@ -48,10 +48,19 @@ class Settings:
     text_location: str
     # Agent Search (Vertex AI Search) data store with the insurer policy wordings.
     policy_datastore: str
+    # Cloud SQL for PostgreSQL (claims). The password is a secret: see get_secret().
+    db_instance: str  # connection name, PROJECT:REGION:INSTANCE
+    db_name: str
+    db_user: str
+    db_password_secret: str  # name of the secret in Secret Manager
 
 
 # The data store's ID, as shown on its Details page in the console.
 POLICY_DATASTORE_ID = "bima-policy-wordings_1796466154005"
+
+# The Cloud SQL instance, in us-central1 next to the Cloud Run service.
+DB_INSTANCE_ID = "bima-buddy-sql-instance"
+DB_REGION = "us-central1"
 
 
 def _policy_datastore(project: str | None) -> str:
@@ -75,6 +84,12 @@ def get_settings() -> Settings:
         judge_model=os.getenv("JUDGE_MODEL", "gemini-4-carbon"),
         text_location=os.getenv("TEXT_LOCATION", "global"),
         policy_datastore=_policy_datastore(project),
+        db_instance=os.getenv(
+            "DB_INSTANCE", f"{project or 'YOUR_PROJECT_ID'}:{DB_REGION}:{DB_INSTANCE_ID}"
+        ),
+        db_name=os.getenv("DB_NAME", "bima_buddy"),
+        db_user=os.getenv("DB_USER", "bima_app"),
+        db_password_secret=os.getenv("DB_PASSWORD_SECRET", "bima-buddy-db-password"),
     )
 
 

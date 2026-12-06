@@ -8,3 +8,4 @@ opentelemetry-exporter-gcp-trace>=1.9,<2
 python-dotenv>=1.0.0
 certifi
 pillow>=11.0.0
+cloud-sql-python-connector[asyncpg]>=1.18

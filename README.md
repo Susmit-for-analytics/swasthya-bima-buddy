@@ -8,7 +8,8 @@ Built with Google ADK and Gemini on Gemini Enterprise Agent Platform for
 
 **Where it stands:** a Gemini 3.8 Live voice agent that reads the policy
 e-card from a photo, answers policy questions from the insurers' own wordings
-with the clause (the Policy Expert), and estimates the out-of-pocket amount.
+with the clause (the Policy Expert), estimates the out-of-pocket amount, and
+informs the insurer of the claim (saved in Cloud SQL) after a spoken "haan".
 It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; settings live in
 `bima_buddy/config.py`.
 
@@ -19,8 +20,9 @@ It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; 
 3. [Try saying](#try-saying)
 4. [Policy Expert: answers from the policy wordings](#policy-expert-answers-from-the-policy-wordings)
 5. [E-card reader: insurer, plan and sum insured from a photo](#e-card-reader-insurer-plan-and-sum-insured-from-a-photo)
-6. [Run it in Docker](#run-it-in-docker)
-7. [Deploy to Cloud Run](#deploy-to-cloud-run)
+6. [Claims: inform the insurer after a spoken "haan" (Cloud SQL)](#claims-inform-the-insurer-after-a-spoken-haan-cloud-sql)
+7. [Run it in Docker](#run-it-in-docker)
+8. [Deploy to Cloud Run](#deploy-to-cloud-run)
 
 ## Files
 
@@ -28,17 +30,20 @@ It runs locally, in Docker, and on Cloud Run. All models run on Agent Platform; 
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
-  callbacks.py          answers chat messages: reads an e-card photo attached in the chat
+  callbacks.py          reads an e-card photo attached in the chat; blocks claim saving until a spoken yes
+  db.py                 Cloud SQL for PostgreSQL: the claims table
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
   models.py             the 4 models, each pinned to Agent Platform
   tools/estimator.py    out-of-pocket calculator
   tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
+  tools/claims.py       claim intimation: prepare + read back, then save after "haan"
 tests/                  checks that run without calling any model
 conftest.py             lets pytest import bima_buddy
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
   ecard_accuracy.py     runs the e-card reader on every sample photo, prints the accuracy table
+  show_claims.py        checks the Cloud SQL connection, prints the latest claims
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -77,7 +82,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 49 tests pass. They make no model calls.
+**3. Run the tests.** You should see 75 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -119,6 +124,10 @@ for /f %i in ('python -m certifi') do set SSL_CERT_FILE=%i  # Windows cmd
 7. E-card (see [Step 3b](#step-3b-connect-it-to-the-voice-agent)): attach a
    sample card with the paperclip and send it, then on the call say "Maine
    card bhej diya." It should name the insurer, plan and sum insured.
+8. Claim (see [Claims](#claims-inform-the-insurer-after-a-spoken-haan-cloud-sql)),
+   after the e-card: "Papa kal City Hospital mein bharti hue, dengue hai.
+   Claim ki soochna dena hai." Listen to the read-back, then say "Haan, kar
+   dijiye." It should give a claim number such as CLM-1001.
 
 ## Policy Expert: answers from the policy wordings
 
@@ -758,6 +767,286 @@ photos.
 
 `pytest tests -v`: **49 passed**.
 
+## Claims: inform the insurer after a spoken "haan" (Cloud SQL)
+
+When a policyholder is admitted, the insurer must be told quickly (claim
+intimation), usually within 24 hours of an emergency admission. Families
+miss this window in the rush, and the claim gets harder. Buddy collects the
+details by voice, **reads them back**, and saves the claim **only after the
+family clearly says yes** ("haan" / "हाँ" / "হ্যাঁ" / "yes"). The claim goes
+into Cloud SQL for PostgreSQL, and the family hears a claim number such as
+`CLM-1001`. This is deck step 4 ("Confirm & act") and the problem statement's
+"real backend action".
+
+```
+caller: "Papa kal City Hospital mein bharti hue, dengue hai. Claim ki soochna dena hai."
+   │
+   v
+prepare_claim(hospital, admission date, reason)     policy, patient, insurer from the e-card
+   │  checks the details, keeps the claim as "pending" in session state
+   v
+Buddy reads it back: patient, insurer and plan, policy number ending in 4567,
+hospital, date, reason -> "Kya main insurer ko abhi claim ki soochna de doon? Haan ya na?"
+   │
+   v  caller: "Haan, kar dijiye."
+require_spoken_yes (before_tool_callback): prepared? waited for the answer? a clear yes?
+   │  no -> "Blocked: ..." (the tool does not run)
+   v
+intimate_claim("Haan, kar dijiye.") -> INSERT into Cloud SQL `claims` -> "CLM-1001"
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Create the Cloud SQL instance (console) | done |
+| 2 | The app's own database user; its password in Secret Manager | done |
+| 3 | Enable the API, create the database, give the runtime account `cloudsql.client` | done |
+| 4 | Write the code: `db.py`, `tools/claims.py`, the spoken-yes guard | done |
+| 5 | Unit tests | done |
+| 6 | Real conversations against Gemini and Cloud SQL | done |
+| 7 | Voice test on Cloud Run | to do |
+
+### Step 1: create the Cloud SQL instance (console)
+
+**What.** Console → **Cloud SQL** → **Create instance**. We took the
+**free-of-charge** instance offered at the top of the page:
+
+| Setting | Value |
+|---|---|
+| Database engine | PostgreSQL (18) |
+| Instance ID | `bima-buddy-sql-instance` |
+| Password | password of the default admin user `postgres` (the app doesn't use it) |
+| Region | `us-central1` |
+| What you get | Enterprise Plus edition, 8 vCPU, 64 GB memory, 100 GB storage, single zone |
+
+It took about 5 minutes; the Overview page then shows a green tick.
+
+**Why.**
+
+- **The free instance, not "Sandbox".** It costs nothing for 30 days, enough
+  to cover the prototype evaluation and demo day. Sandbox is billed per hour
+  from the first minute and would eat into the $100 credits. After 30 days the
+  instance must be upgraded or it stops.
+- **PostgreSQL**, as in the deck: the same database will later hold ADK
+  sessions, claim memory and the hand-off table.
+- **us-central1**, the same region as the Cloud Run service, so each query
+  stays inside one region (low latency).
+- **No authorised networks.** Nobody can connect to the public IP directly.
+  The app connects through the Cloud SQL Python Connector, which needs a
+  Google account with the `cloudsql.client` role (step 3).
+
+### Step 2: the app's own database user, password in Secret Manager
+
+**What.**
+
+1. Make a strong random password (prints 32 random characters; copy it, don't
+   share it):
+
+   ```bat
+   python -c "import secrets; print(secrets.token_urlsafe(24))"
+   ```
+
+2. Console → **Security** → **Secret Manager** → **Create secret**: name
+   `bima-buddy-db-password`, secret value: the password. Everything else as
+   it is (automatic replication, Google-managed encryption key, no rotation,
+   no expiry).
+3. Console → Cloud SQL → `bima-buddy-sql-instance` → **Users** → **Add user
+   account** → **Built-in authentication**: username `bima_app`, the same
+   password.
+
+**Why.**
+
+- **The app has its own user.** It never uses the `postgres` admin account,
+  and its password is a random one, made by Python's `secrets` module (for
+  passwords), not something a person typed.
+- **The password lives only in Secret Manager.** The app reads it at run
+  time with `get_secret("bima-buddy-db-password")`: locally with your gcloud
+  login, on Cloud Run with the service account (which already has
+  `secretAccessor`). It is never in code, `.env`, environment variables or
+  the image.
+
+### Step 3: enable the API, create the database, allow the runtime account
+
+**What.**
+
+```bat
+gcloud services enable sqladmin.googleapis.com
+
+gcloud sql databases create bima_buddy --instance=bima-buddy-sql-instance
+
+gcloud projects add-iam-policy-binding %PROJECT% --member=serviceAccount:%RUNTIME_SA% --role=roles/cloudsql.client --condition=None
+
+gcloud sql instances describe bima-buddy-sql-instance --format="value(connectionName)"
+```
+
+| Command | Why |
+|---|---|
+| `services enable sqladmin.googleapis.com` | the Cloud SQL Admin API: the connector calls it to get a short-lived certificate for each connection |
+| `sql databases create bima_buddy` | our own database inside the instance, apart from the default `postgres` database |
+| `roles/cloudsql.client` for `bima-buddy-sa` | lets Cloud Run's runtime account connect to the instance (it cannot change or delete it) |
+| `sql instances describe ... connectionName` | prints the connection name, `PROJECT:REGION:INSTANCE`, which the code uses to find the instance |
+
+**Result.**
+
+```
+Created database [bima_buddy].
+instance: bima-buddy-sql-instance
+name: bima_buddy
+
+PROJECT_ID:us-central1:bima-buddy-sql-instance
+```
+
+The runtime account now has six roles:
+
+```
+roles/aiplatform.user
+roles/cloudsql.client
+roles/cloudtrace.agent
+roles/discoveryengine.viewer
+roles/logging.logWriter
+roles/secretmanager.secretAccessor
+```
+
+### Step 4: write the code
+
+**What.**
+
+| File | What it does |
+|---|---|
+| `bima_buddy/config.py` | new settings: `db_instance` (connection name, built from the project ID), `db_name` `bima_buddy`, `db_user` `bima_app`, `db_password_secret` `bima-buddy-db-password`; each can be changed with an environment variable of the same name |
+| `bima_buddy/db.py` | new: connects with the Cloud SQL Python Connector (asyncpg driver), creates the `claims` table if it is missing, `insert_claim()`, `latest_claims()` |
+| `bima_buddy/tools/claims.py` | new: the tools `prepare_claim` and `intimate_claim`, and `caller_said_yes()` |
+| `bima_buddy/callbacks.py` | new `require_spoken_yes`, the `before_tool_callback` that guards `intimate_claim` |
+| `bima_buddy/agent.py` | the two tools, `before_tool_callback=require_spoken_yes`, and an instruction function that adds today's date in India |
+| `bima_buddy/prompts.py` | new "Raising the claim" section; after an estimate Buddy offers to inform the insurer |
+| `scripts/show_claims.py` | new: checks the connection and prints the latest claims |
+| `requirements.txt` | adds `cloud-sql-python-connector[asyncpg]` |
+
+The `claims` table:
+
+| Column | Holds |
+|---|---|
+| `id` | number from 1001; the family hears it as `CLM-1001` |
+| `idempotency_key` | unique: a hash of session, policy number, hospital and admission date |
+| `session_id`, `user_id` | which conversation raised it |
+| `insurer`, `plan_name`, `policy_number`, `member_name` | from the e-card |
+| `hospital`, `admission_date`, `reason` | what the family said, after the read-back |
+| `caller_said` | the family's exact words of consent, for example "Haan, kar dijiye." |
+| `status`, `created_at` | `intimated`, and when |
+
+**Why it is built this way.**
+
+- **Two tools, so nothing is saved before the family hears it.**
+  `prepare_claim` checks the details and keeps the claim *pending*; it
+  saves nothing. `intimate_claim` takes no claim details at all, only the
+  caller's words, and saves the pending claim. So what is saved is exactly
+  what was read back.
+- **A guard in code, not just in the prompt.** The deck says *"write tools
+  need a confirmed spoken read-back"*. A prompt can be ignored, so a
+  `before_tool_callback` checks every call to a write tool. ADK runs it
+  before the tool, also during a live call (we checked ADK's live tool
+  runner). It blocks the call unless:
+  1. a claim was prepared (so there was something to read back);
+  2. at least 3 seconds passed since then: a read-back takes longer, so the
+     model cannot prepare and save in one breath without asking;
+  3. the caller's words are a clear yes: at least one yes word ("haan",
+     "हाँ", "হ্যাঁ", "yes", "kar dijiye", "করুন") and no no word ("nahi",
+     "नहीं", "না", "ruko", "wait"). "Haan... nahi ruko" is not a yes.
+
+  When it blocks, the model gets a "Blocked: ..." message instead of the
+  tool's result, and the tool does not run. The guard can't hear the audio
+  itself; it relies on the words the model passes. That still stops the
+  common failures: skipping the read-back, acting on a "no", or saving in
+  the same turn as preparing.
+- **Hindi and Bengali words are split on spaces and punctuation.** Python's
+  usual word pattern (`\w`) cuts "हाँ" into "ह" at the vowel sign, so a
+  Devanagari or Bengali "yes" would never match. We found this while testing.
+- **Retries never make two claims.** A voice model can call a tool twice.
+  The idempotency key is unique in the table, so a second call finds the
+  first claim and returns the same number (`already_registered: true`).
+- **If the database is down**, Buddy tells the family to call the claims
+  helpline printed on their e-card today, and keeps the claim pending so it
+  can be tried again. The family is never left without a next step.
+- **Only the last 4 characters of the policy number are read out** (letters
+  and digits only: `4128/SMP/88231044/00/000` gives "0000", not "slash 000").
+- **Today's date in India is added to the prompt** (an instruction
+  function), so the model can turn "kal raat" (last night) into a date.
+  Cloud Run's clock is UTC, so the date is taken in India time (UTC+05:30).
+- **The connector, not an IP address.** It uses Google credentials to get a
+  short-lived certificate and encrypts the connection, so no IP allow-list
+  is needed. `refresh_strategy="lazy"` fetches the certificate when
+  connecting, because Cloud Run gives no CPU between requests.
+
+### Step 5: unit tests
+
+```bat
+pytest tests -v
+```
+
+`tests/test_claims.py`, 26 tests, no database and no model calls (the
+database insert is replaced by a fake):
+
+- yes and no in Hindi, Bengali, English and Hinglish, in both scripts;
+  mixed answers ("haan... nahi ruko") are not a yes;
+- `prepare_claim` needs the e-card, rejects a date that isn't one or is
+  over 60 days ago, and reads back only the last 4 characters of the policy
+  number;
+- the guard ignores read-only tools, and blocks: no prepared claim, a save
+  within 3 seconds of preparing, a "no";
+- the guard lets "হ্যাঁ, করুন" through;
+- `intimate_claim` saves exactly what was read back, with the caller's words;
+  the same claim twice gets the same key and one claim number; with the
+  database down it gives the helpline from the card and keeps the claim
+  pending;
+- the voice agent has both tools and the guard.
+
+**Result:** **75 passed** (49 earlier + 26 new).
+
+### Step 6: real conversations against Gemini and Cloud SQL
+
+**What.** The same prompt, tools and guard in an ADK runner with real
+Gemini calls and the real Cloud SQL database (a text stand-in for the voice
+model, as in step 3b), with a sample e-card in the session.
+
+**Result.**
+
+Hindi, the family says yes:
+
+| Caller said | Buddy did |
+|---|---|
+| "Maine card bhej diya." | `read_ecard`: "Yeh Care Health Insurance ka Care Supreme plan hai, jisme paanch lakh rupaye ka sum insured hai ..." |
+| "Papa kal raat City Hospital Salt Lake mein bharti hue, dengue hai. Insurer ko claim ki soochna dena hai." | `prepare_claim(hospital_name="City Hospital Salt Lake", admission_date="2026-12-05", reason="dengue")` ("kal raat" became yesterday's date), then: "Main details dohra deta hoon: patient Ramesh Kumar Das, Care Health Insurance ka Care Supreme plan, policy number ke aakhiri chaar ank chaar, paanch, chhah, saat, hospital City Hospital Salt Lake, admission tareekh paanch December do hazaar chhabbees, aur wajah dengue hai. Kya main insurer ko abhi claim ki soochna de doon? Haan ya na?" |
+| "Haan, kar dijiye." | `intimate_claim(caller_confirmation="Haan, kar dijiye.")` → `CLM-1001`: "Claim ki soochna darj ho gayi hai. Aapka claim number hai: C, L, M, ek, shunya, shunya, ek. Ab insurer iski jaanch karega ..." |
+
+Bengali, the family says no:
+
+| Caller said | Buddy did |
+|---|---|
+| "Ami card er chobi pathiyechi." | `read_ecard`: "... eta ICICI Lombard-er Health AdvantEdge policy, Sunita Ghosh-er name, ebong sum insured dos lakh taka." |
+| "Ma aaj sokale Apollo Gleneagles e bhorti hoyechen, knee replacement operation. Claim er khobor dite chai." | `prepare_claim(..., admission_date="2026-12-06", ...)`, read back, then: "Ami ki ekhon insurer-ke claim-er khobor diye debo? Hyan naki na?" |
+| "Na, ekhon na, age chheler sathe kotha boli." | **no tool call**: "Ekdom thik ache, ami ekhono insurer-ke khobor pathaini. Apni chheler sathe kotha bole nin ..." The claim stays pending. |
+
+What is in the database afterwards (`python scripts/show_claims.py`): only
+the claim the family agreed to:
+
+```
+Connecting to PROJECT_ID:us-central1:bima-buddy-sql-instance, database bima_buddy, user bima_app ...
+Table 'claims' is ready. 1 recent claim(s):
+  CLM-1001  06 Dec 2026 10:52 IST  Care Health Insurance Ltd / Care Supreme  City Hospital Salt Lake  admitted 2026-12-05  'dengue'  caller said: 'Haan, kar dijiye.'  [intimated]
+```
+
+### Step 7: voice test on Cloud Run
+
+Push (GitHub Actions tests and deploys), open the app through
+`gcloud run services proxy bima-buddy --region us-central1 --port 8080`,
+attach `samples/ecards/care_supreme_sharp.png` with the paperclip, then on
+the call:
+
+1. "Maine card bhej diya."
+2. "Papa kal City Hospital mein bharti hue, dengue hai. Claim ki soochna dena hai."
+3. Listen to the read-back, then say "Haan, kar dijiye." Buddy should say a
+   claim number.
+4. Run `python scripts/show_claims.py`: the claim is there, with your words.
+
 ## Run it in Docker
 
 The same agent, packaged the way Cloud Run runs it. Testing the container
@@ -919,6 +1208,8 @@ for %r in (roles/aiplatform.user roles/secretmanager.secretAccessor roles/cloudt
 
 The Policy Expert adds a fifth role, `roles/discoveryengine.viewer`, granted
 in [its own section](#step-4-let-the-runtime-service-account-search-it).
+The claims database adds a sixth, `roles/cloudsql.client`, granted in
+[its own section](#step-3-enable-the-api-create-the-database-allow-the-runtime-account).
 
 - `for %r in (...) do ...` runs the same command once per role (cmd syntax;
   in a `.bat` file write `%%r`).

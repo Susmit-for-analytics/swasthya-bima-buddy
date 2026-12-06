@@ -14,10 +14,14 @@ Tools:
     estimate_out_of_pocket   deterministic money maths (tools/estimator.py)
     policy_expert            text agent that searches the policy wordings
                              (policy_expert.py), called through AgentTool
+    prepare_claim            checks the claim details and returns the read-back
+    intimate_claim           saves the claim in Cloud SQL (tools/claims.py)
 
-Callback:
+Callbacks (callbacks.py):
     handle_chat_upload       answers chat messages: an e-card photo attached
-                             with the paperclip is read and saved (callbacks.py)
+                             with the paperclip is read and saved
+    require_spoken_yes       blocks intimate_claim until the claim was read
+                             back and the caller clearly said yes
 
 Run from the project root:
     adk web --no-reload
@@ -25,13 +29,28 @@ then select `bima_buddy` and click the call (phone) button.
 """
 
 from google.adk.agents import LlmAgent
+from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.tools import AgentTool
 
-from .callbacks import handle_chat_upload
+from .callbacks import handle_chat_upload, require_spoken_yes
 from .models import live_model
 from .policy_expert import policy_expert
 from .prompts import VOICE_INSTRUCTION
-from .tools import confirm_ecard_field, estimate_out_of_pocket, read_ecard
+from .tools import (
+    confirm_ecard_field,
+    estimate_out_of_pocket,
+    intimate_claim,
+    prepare_claim,
+    read_ecard,
+)
+from .tools.claims import today_in_india
+
+def voice_instruction(_context: ReadonlyContext) -> str:
+    """The voice prompt plus today's date in India, so the model can turn
+    "aaj" or "kal" into an admission date for prepare_claim."""
+    today = today_in_india()
+    return f"{VOICE_INSTRUCTION}\nToday's date in India is {today:%A, %d %B %Y} ({today.isoformat()}).\n"
+
 
 root_agent = LlmAgent(
     name="bima_buddy",
@@ -40,14 +59,18 @@ root_agent = LlmAgent(
         "Voice assistant that helps families understand a health-insurance "
         "policy and claim, in Hindi, Bengali and English."
     ),
-    instruction=VOICE_INSTRUCTION,
+    instruction=voice_instruction,
     tools=[
         read_ecard,
         confirm_ecard_field,
         estimate_out_of_pocket,
         AgentTool(agent=policy_expert),
+        prepare_claim,
+        intimate_claim,
     ],
     # Chat messages (the e-card photo attached with the paperclip) are
     # answered here, because the Live model only takes calls.
     before_agent_callback=handle_chat_upload,
+    # Write tools run only after a read-back and a clear spoken yes.
+    before_tool_callback=require_spoken_yes,
 )
