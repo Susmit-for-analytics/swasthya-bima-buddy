@@ -12,6 +12,7 @@ Hack2skill) · Problem statement **PS 03: Customer & Frontline Voice Agents**
 
 | | |
 |---|---|
+| **Demo video (2 min)** | https://drive.google.com/file/d/1XHkG1EXYwX6S9zcSJXqupQpX3NconHbo/view?usp=sharing |
 | **Live app (voice agent)** | https://bima-buddy-w5a3pcin4a-uc.a.run.app/dev-ui/?app=bima_buddy |
 | **Scan to open on a phone** | <img src="docs/qr_bima_buddy.png" width="160" alt="QR code"> |
 | **Sample e-cards to upload** | [Care Supreme](docs/sample_ecards/care_supreme_sharp.png) · [SBI Retail Health](docs/sample_ecards/sbi_retail_sharp.png) · [a blurred one (refused)](docs/sample_ecards/care_supreme_heavy_blur.png), all synthetic |
