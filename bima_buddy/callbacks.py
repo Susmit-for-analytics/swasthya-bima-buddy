@@ -42,6 +42,11 @@ from .tools.ecard import ECARD_ARTIFACT, read_photo, save_card_to_state
 # email later). They need a read-back and a spoken yes first. The hand-off
 # is not one: a family in distress must never be asked to confirm twice.
 WRITE_TOOLS = {"intimate_claim"}
+# Slow lookups run once at a time: a caller who repeats the question while
+# Buddy waits must not start a second lookup (and hear the answer twice).
+SLOW_TOOLS = {"policy_expert"}
+SLOW_TOOL_TIMEOUT_SECONDS = 90   # after this, a lookup counts as lost
+STILL_CHECKING = "pending"
 
 # Hand-off triggers from tool results.
 ECARD_FAILURES_FOR_HANDOFF = 2   # photo refused or unreadable this many times
@@ -141,6 +146,8 @@ def require_spoken_yes(tool: BaseTool, args: dict, tool_context: ToolContext) ->
         None to let the tool run, or an error dict that the model gets
         instead of the tool's result (the tool does not run).
     """
+    if tool.name in SLOW_TOOLS:
+        return _one_lookup_at_a_time(tool.name, tool_context.state)
     if tool.name not in WRITE_TOOLS:
         return None
     pending = tool_context.state.get("pending_claim")
@@ -197,6 +204,23 @@ def _handoff_reason(tool_name: str, response, state) -> str | None:
     return None
 
 
+def _one_lookup_at_a_time(tool_name: str, state) -> dict | None:
+    """Lets a slow tool run only if no call to it is already running."""
+    key = f"{tool_name}_started_at"
+    started = state.get(key)
+    if started and time.time() - started < SLOW_TOOL_TIMEOUT_SECONDS:
+        return {
+            "status": STILL_CHECKING,
+            "message": (
+                "Still checking: the caller's earlier question is being looked up in the policy "
+                "wording right now. Tell the caller briefly that you are still checking and the "
+                "answer is coming. Do not call this tool again for it."
+            ),
+        }
+    state[key] = time.time()
+    return None
+
+
 def watch_for_handoff(tool: BaseTool, args: dict, tool_context: ToolContext, tool_response) -> dict | None:
     """after_tool_callback: suggests a human hand-off when a tool result calls for one.
 
@@ -215,6 +239,10 @@ def watch_for_handoff(tool: BaseTool, args: dict, tool_context: ToolContext, too
     if tool.name == "request_human_callback":
         return None
     state = tool_context.state
+    if tool.name in SLOW_TOOLS:
+        if isinstance(tool_response, dict) and tool_response.get("status") == STILL_CHECKING:
+            return None  # a repeat while the first lookup runs: not an answer
+        state[f"{tool.name}_started_at"] = None  # the lookup is done
     reason = _handoff_reason(tool.name, tool_response, state)
     if reason is None:
         return None

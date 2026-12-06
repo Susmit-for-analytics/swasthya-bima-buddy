@@ -102,7 +102,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 117 tests pass. They make no model calls.
+**3. Run the tests.** You should see 118 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -2312,13 +2312,38 @@ answer, then ask the long question again. End the call, start the next one.
 Calls without the long question (for example a quick check) are ignored.
 
 ```bash
-python scripts/bargein_from_logs.py            # last 3 hours: prints the trials
-python scripts/bargein_from_logs.py --write    # ... and writes tests/manual/bargein_log.csv
+python scripts/bargein_from_logs.py --from 16:30           # calls started at/after 16:30 IST: prints the trials
+python scripts/bargein_from_logs.py --from 16:30 --write   # ... and writes tests/manual/bargein_log.csv
 python scripts/bargein_summary.py              # the results table
 ```
 
 If the calls were not in that order, pass it: `--plan Bengali:quiet,Hindi:quiet,...`
 (oldest call first). Screen recording (Win + Alt + R) is still worth doing:
 it is demo footage, and the only way to read `stop_time_s`.
+
+**First natural conversation on Cloud Run (6 Dec 2026, Hindi then Bengali,
+quiet room, not the scripted trials).** The trace and the session's own
+transcript showed:
+
+| Seen | What happened |
+|---|---|
+| Barge-in, Bengali | "Achha achha, ek minute..." and "Ek minute... co-payment...?" over Buddy: `interrupted` at the same instant as `speech_start` both times; Buddy answered the new question |
+| A question during a lookup | "Ek minute... valid hai ki nahi?" while the Policy Expert was still working: Buddy answered it first, then the cashless question |
+| Reply time by what Buddy had to do | no tool: about 0 s after Gemini Live decided the caller had finished; `read_ecard`: about 5 s; **`policy_expert`: 13 to 54 s** |
+| Double answer | the caller repeated the question in the silence, `policy_expert` ran twice, and Buddy spoke the same co-payment answer twice |
+| Echo | the laptop microphone picked up Buddy's own words from the speaker once ("Ami je e-card ti dekhte pachchi...") and Buddy answered itself |
+
+**Fixes from it:**
+- Policy Expert thinking set to LOW. Same Bengali co-payment question, two
+  runs each: default 67.8 s and 42.1 s; LOW 11.1 s and 27.7 s; both with the
+  clause and the `Source:` line. (`MINIMAL` is refused by the model.)
+- One lookup at a time: `require_spoken_yes` (the before_tool_callback) now
+  also answers a second `policy_expert` call made while the first is still
+  running with "Still checking", so the caller hears the answer once.
+- Before a lookup Buddy says a holding line ("Ek second, main policy wording
+  dekh raha hoon"), so the caller does not fill the silence.
+- Echo: the browser's echo cancellation does not catch everything at high
+  speaker volume. For the trials: moderate volume; on a phone the earpiece
+  avoids it.
 
 **Result:** (to do: the tester's trials)

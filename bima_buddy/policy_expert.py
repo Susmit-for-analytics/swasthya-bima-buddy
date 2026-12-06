@@ -15,6 +15,7 @@ The service account needs roles/discoveryengine.viewer to search it.
 
 from google.adk.agents import LlmAgent
 from google.adk.tools import VertexAiSearchTool
+from google.genai import types
 
 from .config import get_settings
 from .models import reasoning_model
@@ -34,4 +35,10 @@ policy_expert = LlmAgent(
     ),
     instruction=POLICY_EXPERT_INSTRUCTION,
     tools=[VertexAiSearchTool(data_store_id=get_settings().policy_datastore)],
+    # LOW thinking: the family waits in silence while this runs. Measured on the
+    # same Bengali co-payment question: default 42 to 68 s, LOW 11 to 28 s,
+    # both with the clause and the Source line. (MINIMAL is refused by the model.)
+    generate_content_config=types.GenerateContentConfig(
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    ),
 )

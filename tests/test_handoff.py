@@ -209,3 +209,20 @@ def test_voice_agent_has_the_handoff_tool_and_watcher():
     names = {getattr(t, "__name__", getattr(t, "name", None)) for t in root_agent.tools}
     assert "request_human_callback" in names
     assert root_agent.after_tool_callback is callbacks.watch_for_handoff
+
+
+def test_a_repeated_policy_question_does_not_start_a_second_lookup():
+    from bima_buddy.callbacks import require_spoken_yes, watch_for_handoff
+
+    ctx = _Ctx()
+    tool = type("T", (), {"name": "policy_expert"})()
+    assert require_spoken_yes(tool, {"request": "q"}, ctx) is None  # first lookup runs
+    second = require_spoken_yes(tool, {"request": "q again"}, ctx)
+    assert second["status"] == "pending" and "Still checking" in second["message"]
+    # the repeat's reply is not mistaken for "not in the wording", and keeps the lookup marked
+    assert watch_for_handoff(tool, {}, ctx, second) is None
+    assert ctx.state["policy_expert_started_at"]
+    # the real answer arrives: the lookup is done, the next question may run
+    watch_for_handoff(tool, {}, ctx, "Room rent: no limit. Source: Care Supreme, clause 3.1")
+    assert ctx.state["policy_expert_started_at"] is None
+    assert require_spoken_yes(tool, {"request": "next"}, ctx) is None
