@@ -41,6 +41,7 @@ from google.adk.apps import App
 from google.adk.tools import AgentTool
 
 from .callbacks import handle_chat_upload, require_spoken_yes, watch_for_handoff
+from .guardrails import voice_guard
 from .models import live_model
 from .policy_expert import policy_expert
 from .prompts import VOICE_INSTRUCTION
@@ -95,5 +96,6 @@ root_agent = LlmAgent(
 )
 
 # The App wraps the agent with plugins; adk web and main.py serve `app` when it
-# exists. VoiceTracePlugin logs turn timing (no words) for the barge-in test.
-app = App(name="bima_buddy", root_agent=root_agent, plugins=[VoiceTracePlugin()])
+# exists. VoiceTracePlugin logs turn timing (no words) for the barge-in test;
+# Model Armor screens every tool result (guardrails.py).
+app = App(name="bima_buddy", root_agent=root_agent, plugins=[VoiceTracePlugin(), *voice_guard()])

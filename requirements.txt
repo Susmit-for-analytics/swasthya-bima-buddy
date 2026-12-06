@@ -10,3 +10,4 @@ certifi
 pillow>=11.0.0
 cloud-sql-python-connector[asyncpg]>=1.18
 google-cloud-bigquery>=3.30
+google-cloud-modelarmor>=0.7,<1

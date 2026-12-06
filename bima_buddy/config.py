@@ -56,6 +56,10 @@ class Settings:
     # BigQuery dataset with the anonymised conversation records (Insights agent).
     insights_dataset: str
     insights_location: str
+    # Model Armor template that screens prompts, replies and tool results
+    # (guardrails.py); MODEL_ARMOR=off turns the screening off.
+    model_armor_template: str
+    model_armor: bool
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -64,6 +68,10 @@ POLICY_DATASTORE_ID = "bima-policy-wordings_1796466154005"
 # The Cloud SQL instance, in us-central1 next to the Cloud Run service.
 DB_INSTANCE_ID = "bima-buddy-sql-instance"
 DB_REGION = "us-central1"
+
+# The Model Armor template, in us-central1 next to both services.
+MODEL_ARMOR_TEMPLATE_ID = "bima-buddy-shield"
+MODEL_ARMOR_LOCATION = "us-central1"
 
 
 def _policy_datastore(project: str | None) -> str:
@@ -95,6 +103,12 @@ def get_settings() -> Settings:
         db_password_secret=os.getenv("DB_PASSWORD_SECRET", "bima-buddy-db-password"),
         insights_dataset=os.getenv("INSIGHTS_DATASET", "bima_insights"),
         insights_location=os.getenv("INSIGHTS_LOCATION", "US"),
+        model_armor_template=os.getenv(
+            "MODEL_ARMOR_TEMPLATE",
+            f"projects/{project or 'YOUR_PROJECT_ID'}/locations/{MODEL_ARMOR_LOCATION}"
+            f"/templates/{MODEL_ARMOR_TEMPLATE_ID}",
+        ),
+        model_armor=os.getenv("MODEL_ARMOR", "on").lower() not in ("off", "false", "0"),
     )
 
 

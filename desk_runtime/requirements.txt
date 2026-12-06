@@ -11,6 +11,7 @@ certifi
 pillow>=11.0.0
 cloud-sql-python-connector[asyncpg]>=1.18
 google-cloud-bigquery>=3.30
+google-cloud-modelarmor>=0.7,<1
 
 a2a-sdk[http-server]>=1.0,<2
 google-cloud-agentplatform[agent-engines]>=2.2.0,<3.0.0

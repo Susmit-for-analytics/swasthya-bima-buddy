@@ -36,7 +36,7 @@ def test_labels_the_test_phrases_in_every_script():
 
 def test_voice_agent_is_served_with_the_plugin():
     assert app.name == "bima_buddy"
-    assert [p.name for p in app.plugins] == ["voice_trace"]
+    assert [p.name for p in app.plugins][0] == "voice_trace"  # then Model Armor (test_guardrails.py)
 
 
 def test_plugin_logs_labels_and_timing_but_no_words():

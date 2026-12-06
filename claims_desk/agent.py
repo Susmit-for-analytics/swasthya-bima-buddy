@@ -23,8 +23,10 @@ then select `claims_desk` and type, for example, "Show the callback queue".
 """
 
 from google.adk.agents import LlmAgent
+from google.adk.apps import App
 from google.adk.tools import AgentTool
 
+from bima_buddy.guardrails import desk_guard
 from bima_buddy.models import reasoning_model
 from bima_buddy.policy_expert import policy_expert
 from bima_buddy.tools import estimate_out_of_pocket
@@ -55,3 +57,7 @@ root_agent = LlmAgent(
         AgentTool(agent=insights_agent),
     ],
 )
+
+# Served by adk web locally, with Model Armor on prompts, replies and tool
+# results. On Agent Runtime, desk_runtime/app/agent.py wraps root_agent the same way.
+app = App(name="claims_desk", root_agent=root_agent, plugins=desk_guard())
