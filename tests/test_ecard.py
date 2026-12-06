@@ -39,8 +39,8 @@ def photos():
 # --- blur check -------------------------------------------------------------
 
 
-def test_sharp_tilted_dark_and_mildly_blurred_photos_pass(photos):
-    for condition in ("sharp", "tilt", "dark", "blur"):
+def test_readable_photos_pass_the_blur_check(photos):
+    for condition in ("sharp", "tilt", "dark", "blur", "glare", "shake", "small"):
         assert blur_score(photos[condition]) >= BLUR_THRESHOLD, condition
 
 
@@ -115,6 +115,24 @@ def test_low_confidence_field_is_read_back():
     )
     result = check_ecard(fields, today=TODAY)
     assert result["please_confirm"] == ["policy_number"]
+
+
+def test_small_photo_reads_back_the_id_fields():
+    # Found by scripts/ecard_accuracy.py: at 320 px Gemini read "SMP..." as
+    # "5MP..." with high confidence. On small photos IDs are always confirmed.
+    result = check_ecard(_fields(SAMPLE_CARDS["care_supreme"]), today=TODAY, small_photo=True)
+    assert result["please_confirm"] == ["policy_number", "member_id"]
+
+
+def test_read_photo_treats_a_small_photo_as_small(photos, monkeypatch):
+    from bima_buddy.tools import ecard
+
+    async def fake_extract(image_bytes, mime_type):
+        return _fields(SAMPLE_CARDS["care_supreme"])
+
+    monkeypatch.setattr(ecard, "extract_ecard", fake_extract)
+    assert _run(ecard.read_photo(photos["sharp"], "image/png"))["please_confirm"] == []
+    assert _run(ecard.read_photo(photos["small"], "image/png"))["please_confirm"] == ["policy_number", "member_id"]
 
 
 def test_expired_policy_is_flagged():

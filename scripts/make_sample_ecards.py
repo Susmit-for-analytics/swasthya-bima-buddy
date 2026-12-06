@@ -5,19 +5,23 @@ REAL CARD" banner, plain layout with no logos. Only the insurer and plan names
 are real, so the Policy Expert can find the matching wording. Never test with
 real people's cards.
 
-Each card is saved in five versions, the conditions the shortlist feedback
-asks about:
+Each card is saved in eight versions: the conditions the shortlist feedback
+asks about, and the other ways phone photos go wrong in a ward:
     sharp        clean photo
     blur         out of focus but still readable (Gaussian blur radius 2)
     heavy_blur   unreadable (radius 4); the reader must ask for a retake
     tilt         card rotated on a table
     dark         low light
+    glare        a light reflection washes out part of the text
+    shake        motion blur from a shaking hand
+    small        card far from the camera, saved as a low-quality JPEG
 
 Run from the project root:
     python scripts/make_sample_ecards.py
 Writes PNGs to samples/ecards/ and the true values to samples/ecards/truth.json.
 """
 
+import io
 import json
 from pathlib import Path
 
@@ -134,8 +138,33 @@ def on_table(card: Image.Image, angle: float = 0) -> Image.Image:
     return photo
 
 
+def glare(photo: Image.Image) -> Image.Image:
+    """A soft white reflection over the middle of the card (lamp or window)."""
+    mask = Image.new("L", photo.size, 0)
+    w, h = photo.size
+    ImageDraw.Draw(mask).ellipse([w * 0.38, h * 0.30, w * 0.78, h * 0.62], fill=235)
+    mask = mask.filter(ImageFilter.GaussianBlur(25))
+    return Image.composite(Image.new("RGB", photo.size, "white"), photo, mask)
+
+
+def shake(photo: Image.Image) -> Image.Image:
+    """Sideways motion blur, as from a shaking hand."""
+    line = ImageFilter.Kernel((5, 5), [0] * 10 + [1] * 5 + [0] * 10, scale=5)
+    for _ in range(3):
+        photo = photo.filter(line)
+    return photo
+
+
+def small(photo: Image.Image, width: int = 320, quality: int = 35) -> Image.Image:
+    """The card photographed from far away and saved as a low-quality JPEG."""
+    tiny = photo.resize((width, round(photo.height * width / photo.width)), Image.LANCZOS)
+    buf = io.BytesIO()
+    tiny.save(buf, format="JPEG", quality=quality)
+    return Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
+
+
 def variants(card: Image.Image) -> dict[str, Image.Image]:
-    """The five photo conditions for one card."""
+    """The eight photo conditions for one card."""
     sharp = on_table(card)
     return {
         "sharp": sharp,
@@ -143,6 +172,9 @@ def variants(card: Image.Image) -> dict[str, Image.Image]:
         "heavy_blur": sharp.filter(ImageFilter.GaussianBlur(radius=4)),
         "tilt": on_table(card, angle=9),
         "dark": ImageEnhance.Brightness(sharp).enhance(0.35),
+        "glare": glare(sharp),
+        "shake": shake(sharp),
+        "small": small(sharp),
     }
 
 

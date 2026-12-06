@@ -6,7 +6,8 @@ Three stages, cheapest first:
   2. Extraction with Gemini 3.8 Flash structured output: every field comes
      with the model's confidence (0 to 1).
   3. Format checks in plain code: sum insured is a sane amount, dates parse
-     and the policy is not expired, the policy number looks like one.
+     and the policy is not expired, the policy number looks like one; on a
+     small photo the policy number and member ID are always read back.
 Fields with low confidence or a failed check go into `please_confirm`, and
 the voice agent reads them back for the caller to confirm or correct.
 
@@ -50,6 +51,14 @@ IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/hei
 
 # Fields we need before we can help with a claim.
 REQUIRED = ("insurer", "policy_number", "member_name", "sum_insured")
+
+# Photos narrower than this are "small" (card far away, or a compressed
+# thumbnail). On small photos Gemini can mix up look-alike characters (S and
+# 5, O and 0) and still be confident: the accuracy test
+# (scripts/ecard_accuracy.py) found "SMP71234567" read as "5MP71234567" at
+# 320 px. So on a small photo the ID fields are always read back.
+MIN_PHOTO_WIDTH = 800
+ID_FIELDS = ("policy_number", "member_id")
 
 
 # ---------------------------------------------------------------------------
@@ -158,12 +167,14 @@ def parse_rupees(text: str) -> int | None:
     return int(number)
 
 
-def check_ecard(fields: dict, today: dt.date | None = None) -> dict:
+def check_ecard(fields: dict, today: dt.date | None = None, small_photo: bool = False) -> dict:
     """Checks extracted fields and decides which ones the caller must confirm.
 
     Args:
         fields: Output of extract_ecard().
         today: Date to check expiry against (for tests); default today.
+        small_photo: The photo is narrower than MIN_PHOTO_WIDTH, so the ID
+            fields are read back whatever the model's confidence.
 
     Returns:
         {"card": {field: value}, "sum_insured_rupees": int | None,
@@ -194,6 +205,11 @@ def check_ecard(fields: dict, today: dt.date | None = None) -> dict:
         problems["valid_from"] = "not a date"
     elif start and end and start >= end:
         problems["valid_from"] = "start date is after the end date"
+
+    if small_photo:
+        for name in ID_FIELDS:
+            if card.get(name) and name not in problems:
+                problems[name] = "the photo is small: check each letter and digit"
 
     low_confidence = [
         name for name, f in fields.items()
@@ -251,7 +267,8 @@ async def read_photo(data: bytes, mime: str) -> dict:
             "ask_caller": "I could not read the card just now. Please tell me the insurer, plan and sum insured.",
         }
 
-    return {"status": "success", **check_ecard(fields)}
+    width = Image.open(io.BytesIO(data)).width
+    return {"status": "success", **check_ecard(fields, small_photo=width < MIN_PHOTO_WIDTH)}
 
 
 def save_card_to_state(state, result: dict) -> None:

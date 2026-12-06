@@ -38,6 +38,7 @@ tests/                  checks that run without calling any model
 conftest.py             lets pytest import bima_buddy
 scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
+  ecard_accuracy.py     runs the e-card reader on every sample photo, prints the accuracy table
 
 main.py                 web server for the container (Docker, Cloud Run)
 Dockerfile              how the container image is built
@@ -76,7 +77,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 47 tests pass. They make no model calls.
+**3. Run the tests.** You should see 49 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -411,8 +412,8 @@ Three steps, done in this order:
 | Step | What | Status |
 |---|---|---|
 | 3a | The reader on its own, synthetic sample cards, unit tests | done |
-| 3b | Connect it to the voice agent: attach the photo in the adk web chat, `read_ecard`, spoken confirmation | built; voice test to do |
-| 3c | Accuracy table on all sample cards: sharp, blurred, tilted, dark | to do |
+| 3b | Connect it to the voice agent: attach the photo in the adk web chat, `read_ecard`, spoken confirmation | done |
+| 3c | Accuracy table on all sample cards: sharp, blurred, tilted, dark, glare, shake, small | done |
 
 ### Step 3a: the reader on its own
 
@@ -422,7 +423,7 @@ Three steps, done in this order:
 |---|---|
 | `bima_buddy/tools/ecard.py` | `blur_score()`, `extract_ecard()`, `check_ecard()`, and the two tools the voice agent will use in 3b: `read_ecard` and `confirm_ecard_field` |
 | `bima_buddy/prompts.py` | `ECARD_EXTRACTION_PROMPT`: read each field exactly as printed; how to score confidence |
-| `scripts/make_sample_ecards.py` | draws 5 synthetic e-cards, each in 5 photo conditions, into `samples/ecards/` |
+| `scripts/make_sample_ecards.py` | draws 5 synthetic e-cards, each in 5 photo conditions (3 more added in 3c), into `samples/ecards/` |
 | `tests/test_ecard.py` | 22 tests for the blur check, amount and date parsing, and the format checks |
 | `requirements.txt` | adds `pillow` (image library for the blur check) |
 
@@ -637,6 +638,125 @@ a sharp photo is read and saved to state with the doubtful field in
 unknown fields; the voice agent has all four tools; the callback lets calls
 through, answers text-only messages, saves a readable photo and lists the
 fields, and does not save a blurry one.
+
+**Voice test on Cloud Run** (deployed app, opened through
+`gcloud run services proxy`): steps 1 to 4 above passed. The photo was
+attached with the paperclip, then on the call Buddy read the card and
+answered the policy question for the card's plan without asking which
+insurer.
+
+### Step 3c: accuracy table on every sample photo
+
+**What.** One script runs the *whole* reader (blur check, Gemini 3.8 Flash,
+format checks: the same `read_photo()` the app uses) on every sample photo,
+and compares each of the 10 fields with the answer key
+(`samples/ecards/truth.json`).
+
+| File | Change |
+|---|---|
+| `scripts/ecard_accuracy.py` | new: reads all photos, compares with the answer key, prints the tables below, saves every reading to `samples/ecards/accuracy.json` |
+| `scripts/make_sample_ecards.py` | 3 more photo conditions: `glare`, `shake`, `small` (8 per card, 40 photos) |
+| `bima_buddy/tools/ecard.py` | fix for what the test found: on a photo narrower than 800 px, the policy number and member ID are always read back |
+| `tests/test_ecard.py` | 2 new tests for that fix; the blur-check test covers the new conditions |
+
+```bat
+python scripts/make_sample_ecards.py
+python scripts/ecard_accuracy.py
+```
+
+**Why it is built this way.**
+
+- **The shortlist feedback asked for evidence**: *"validate e-card OCR
+  accuracy on blurry photos"*. A table over every photo is that evidence.
+- **Three more conditions, because real phone photos go wrong in more ways
+  than blur.** The first five conditions all came out 100% correct, which
+  proves little. So we added what happens in a ward:
+
+  | Condition | How it is made |
+  |---|---|
+  | `glare` | a soft white reflection over the middle of the card: parts of the policy number, member name and ID are almost white |
+  | `shake` | sideways motion blur (a 5-pixel line filter, 3 times), as from a shaking hand |
+  | `small` | the photo shrunk to 320 px wide and saved as a JPEG at quality 35: a card far from the camera, or a compressed thumbnail |
+
+- **What counts as a mistake.** Each field goes into one bucket:
+
+  | Bucket | Meaning |
+  |---|---|
+  | correct | read right, nothing to ask |
+  | wrong, caught by read-back | read wrong, but on the `please_confirm` list: Buddy reads it back, the family corrects it |
+  | read right, asked anyway | one extra "sahi hai?" for the family: harmless |
+  | **silent error** | read wrong and *not* read back: nobody would notice. **The target is 0.** |
+
+  The aim is not "Gemini never misreads". It is "a misreading never goes
+  through unnoticed".
+- **Values are compared by meaning.** Case and spaces are ignored; the sum
+  insured is compared in rupees ("5,00,000" equals "5 Lakh"); dates as
+  dates.
+
+**Result.**
+
+*Run 1, before the fix* (40 photos, 35 read by Gemini):
+
+| Photo condition | Photos | Refused (retake) | Blur score | Fields correct | Wrong, caught by read-back | Read right, asked anyway | Silent errors |
+|---|---|---|---|---|---|---|---|
+| sharp | 5 | 0 | 895 to 961 | 50 / 50 | 0 | 0 | 0 |
+| blur | 5 | 0 | 37 to 41 | 50 / 50 | 0 | 0 | 0 |
+| tilt | 5 | 0 | 735 to 795 | 50 / 50 | 0 | 0 | 0 |
+| dark | 5 | 0 | 905 to 972 | 50 / 50 | 0 | 0 | 0 |
+| glare | 5 | 0 | 811 to 862 | 50 / 50 | 0 | 2 | 0 |
+| shake | 5 | 0 | 372 to 402 | 50 / 50 | 0 | 0 | 0 |
+| small | 5 | 0 | 100 to 110 | 49 / 50 | 0 | 0 | **1** |
+| heavy_blur | 5 | 5 | 5 to 6 | - | - | - | - |
+| **all** | 40 | 5 | | **349 / 350** | 0 | 2 | **1** |
+
+The one silent error: on `care_supreme_small.png` Gemini read the policy
+number `SMP71234567` as **`5MP71234567`** (S taken for 5), sure enough
+(confidence 0.85 or more) that it was not read back. A wrong policy number
+would raise the claim on the wrong policy. On the glare photos, Gemini
+itself marked the washed-out member name and ID as unsure, so they were
+read back (as designed).
+
+**The fix.** A model's confidence can't be trusted for exact letters and
+digits on a tiny photo, so plain code decides: if the photo is narrower
+than **800 px** (`MIN_PHOTO_WIDTH`), the policy number and member ID always
+go on the read-back list, with the reason *"the photo is small: check each
+letter and digit"*. The photo is still used (no retake), and the read-back
+catches an S/5 or O/0 mix-up. Phone photos are usually well over 1,000 px
+wide, even after WhatsApp compression, so this only affects very small
+photos.
+
+*Run 2, after the fix:*
+
+| Photo condition | Photos | Refused (retake) | Blur score | Fields correct | Wrong, caught by read-back | Read right, asked anyway | Silent errors |
+|---|---|---|---|---|---|---|---|
+| sharp | 5 | 0 | 895 to 961 | 50 / 50 | 0 | 0 | 0 |
+| blur | 5 | 0 | 37 to 41 | 50 / 50 | 0 | 0 | 0 |
+| tilt | 5 | 0 | 735 to 795 | 50 / 50 | 0 | 0 | 0 |
+| dark | 5 | 0 | 905 to 972 | 50 / 50 | 0 | 0 | 0 |
+| glare | 5 | 0 | 811 to 862 | 50 / 50 | 0 | 0 | 0 |
+| shake | 5 | 0 | 372 to 402 | 50 / 50 | 0 | 0 | 0 |
+| small | 5 | 0 | 100 to 110 | 50 / 50 | 0 | 10 | 0 |
+| heavy_blur | 5 | 5 | 5 to 6 | - | - | - | - |
+| **all** | 40 | 5 | | **350 / 350** | 0 | 10 | **0** |
+
+- **Silent errors: 0.** On every small photo the policy number and member
+  ID are now read back (the 10 "asked anyway"), so even when Gemini misreads
+  a character, the family hears it and corrects it.
+- Gemini's answers vary slightly between runs even at `temperature=0`: in
+  run 2 it read `SMP71234567` correctly, and it did not mark the glare
+  fields as unsure. This is why the safety net is in code: it doesn't
+  depend on what the model does on a given run.
+- **Heavy blur: 5 of 5 refused** before any model call (blur score 5 to 6,
+  threshold 30); the family is asked to retake the photo.
+- **Readable photos: 350 of 350 fields** correct across sharp, blurred,
+  tilted, dark, glare, shake and small photos, including long policy
+  numbers like `4128/SMP/88231044/00/000`.
+- Limits: these are synthetic cards in one clean layout. Real cards have
+  logos, two columns and Hindi or Bengali text. The safety net (blur check,
+  read-back of low-confidence and small-photo fields, format checks) is
+  what carries over to real cards.
+
+`pytest tests -v`: **49 passed**.
 
 ## Run it in Docker
 
