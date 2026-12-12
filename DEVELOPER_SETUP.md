@@ -38,6 +38,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 16. [QR code at the hospital insurance desk](#qr-code-at-the-hospital-insurance-desk)
 17. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
 18. [How the deploy files fit together (clean-up, 8 Dec)](#how-the-deploy-files-fit-together-clean-up-8-dec)
+19. [Fixes found in the end-to-end check (12 to 13 Dec)](#fixes-found-in-the-end-to-end-check-12-to-13-dec)
 
 ## Files
 
@@ -120,7 +121,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 155 tests pass. They make no model calls.
+**3. Run the tests.** You should see 157 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -129,10 +130,16 @@ pytest tests -v
 **4. Start the agent.**
 
 ```bash
-adk web --no-reload
+adk web --no-reload --session_service_uri memory://
 ```
 
 On Windows, `--no-reload` avoids an asyncio subprocess error.
+`--session_service_uri memory://` keeps sessions in memory, as on Cloud Run
+(`main.py`). Without it, adk web stores sessions in SQLite (`.adk/`), and an
+e-card photo attached during a call fails: the chat upload and the call
+write to the same session at the same time, and SQLite refuses the second
+write ("The last_update_time provided in the session object is earlier than
+the update_time in storage"). The photo is read, but the call stops.
 
 Open **http://localhost:8000**, choose `bima_buddy`, click the call (phone)
 button, and speak.
@@ -2399,8 +2406,10 @@ agents-cli run --url https://us-central1-aiplatform.googleapis.com/v1/projects/P
 
 The very first call after the deploy failed with `403 aiplatform.sessions.get`
 on the session it had just created; the same call a few seconds later
-worked. The service account's `roles/aiplatform.user` already has that
-permission, so nothing changed. If you see it, wait a minute and retry.
+worked. On 12 Dec the same 403 came on every call: Google had moved the
+session permissions out of `roles/aiplatform.user` into
+`roles/aiplatform.sessionUser`, which the service account now has (see
+section 19).
 
 **Result** (real answers from Agent Runtime; phone number and patient are
 from a synthetic test card):
@@ -3033,11 +3042,9 @@ What it says:
 
 ## How the deploy files fit together (clean-up, 8 Dec)
 
-**Status:** changed in the code on 8 Dec 2026 and checked with dry runs and
-the unit tests, but **not pushed and not deployed**. It is the judges'
-evaluation week (7 to 13 Dec), and a push to `main` redeploys both apps. The
-live Cloud Run service and the Claims Desk still run the 6 Dec code, which
-works the same way.
+**Status:** changed on 8 Dec 2026, checked with dry runs and the unit tests,
+pushed and deployed by GitHub Actions on 12 Dec (see the result at the end of
+this section). No agent code changed: both apps were rebuilt from the same code.
 
 ### Two apps, two Dockerfiles
 
@@ -3129,7 +3136,114 @@ Changes: one line per step and one comment per job; the job `deploy` is
 renamed `deploy-voice`; the pip cache settings are gone (they only made runs
 a little faster). The same steps run as before. The YAML was checked to parse.
 
-**After the evaluation, when this is pushed:** the Actions tab should show
-`test`, then `deploy-voice` and `deploy-desk` side by side. Then check the
-Claims Desk in Gemini Enterprise with one question (for example "List the
-pre-auth drafts") to confirm it updated the same agent.
+**Result** (push of 12 Dec 2026): the Actions run passed, `test` (29 s), then
+`deploy-voice` (1 min 45 s) and `deploy-desk` (3 min 5 s) side by side, 3 min
+39 s in all. Afterwards:
+
+- Agent Runtime still has exactly one agent named `bima-claims-desk`, the
+  same `ENGINE_ID`, updated at the time of the run: no second agent was
+  created, and the Gemini Enterprise registration keeps working.
+- Cloud Run serves a new revision, `bima-buddy-00021`.
+
+## Fixes found in the end-to-end check (12 to 13 Dec)
+
+After the deploy of 12 Dec we tested everything once more: the live app by
+voice, the e-card upload, and the Claims Desk in Gemini Enterprise. Three
+things needed a fix.
+
+### 1. Gemini Enterprise: "Reasoning Engine stream closed cleanly without producing any events"
+
+**What we saw:** every question in Gemini Enterprise failed, also after Retry
+and in a new session. The desk's log (Agent Runtime, `reasoning_engine_stderr`)
+showed the cause before the agent even started:
+
+```
+403 PERMISSION_DENIED. Permission 'aiplatform.sessions.create' denied on resource
+'projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID/sessions/...'
+```
+
+A call straight to the engine with `agents-cli run --url ... --mode adk`
+failed the same way (`aiplatform.sessions.get`), so it was the desk's own
+account, not Gemini Enterprise.
+
+**Why:** Google moved the session permissions out of `roles/aiplatform.user`.
+It now keeps only `aiplatform.sessions.run`; create, get, list and append are
+in the new role `roles/aiplatform.sessionUser`. This also explains the 403
+that came and went on 6 Dec.
+
+```bash
+gcloud iam roles describe roles/aiplatform.sessionUser --format="value(includedPermissions)"
+# aiplatform.sessionEvents.append, aiplatform.sessionEvents.list, aiplatform.sessions.create,
+# aiplatform.sessions.delete, aiplatform.sessions.get, aiplatform.sessions.list, aiplatform.sessions.update
+```
+
+**Fix** (one role for `bima-buddy-sa`, no redeploy):
+
+```bash
+gcloud projects add-iam-policy-binding PROJECT_ID --member=serviceAccount:bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --role=roles/aiplatform.sessionUser --condition=None
+```
+
+**Result:** Gemini Enterprise answers again. A pre-auth approval asked in
+Benglish was answered in Bengali, and PA-2010 moved from `draft` to
+`submitted` with the officer's name (screenshot in README section 5).
+
+The runtime service account now has 10 roles: aiplatform.user,
+aiplatform.sessionUser, bigquery.jobUser, cloudsql.client, cloudtrace.agent,
+discoveryengine.viewer, geminidataanalytics.dataAgentStatelessUser,
+logging.logWriter, modelarmor.user, secretmanager.secretAccessor.
+
+### 2. The call's transcripts in the caller's script
+
+**What we saw:** Gemini Live's speech transcription chose the script by
+itself. A Bengali caller (Bengali with English words) was written in English
+letters, and a Hindi reply came out in English letters too, while the voice
+itself was right.
+
+**The rule:** the caller's language decides the voice and both transcripts:
+Hindi in Devanagari, Bengali in Bengali script, Hinglish in English letters,
+English in English.
+
+**What:** `bima_buddy/models.py` makes the voice model a `LiveGemini`. Right
+before a call opens, its `connect()` tells both transcriptions (the caller's
+and Buddy's) the languages a call can be in: `hi-IN`, `bn-IN`, `en-IN`
+(`AudioTranscriptionConfig.language_codes`).
+
+**Why there:** adk web builds the call's `RunConfig` itself, with plain
+transcription, so our code cannot pass one. A `before_model_callback` does not
+help either: on a call ADK runs it only to screen typed messages, after the
+connection is open. `connect()` is the last step before the Live session
+starts.
+
+**Checks:** two unit tests (the hints are set; `connect()` sets them before
+opening). A real Live session on Agent Platform opened and took audio with and
+without the hints (gemini-3.8-live accepts them). 157 tests pass.
+
+**Result** (voice test, local, 13 Dec): a Bengali caller is now written in
+Bengali script (before: English letters) and answered in Bengali script; a
+Hindi caller is written in Devanagari; a mixed English and Hindi question is
+written in English letters.
+
+### 3. Local only: the e-card upload stopped the call
+
+**What we saw:** in `adk web` on the laptop, the attached e-card was read
+(`State: ecard`, `Artifact: ecard`), but the call stopped answering, with
+"The last_update_time provided in the session object is earlier than the
+update_time in storage. Please check if it is a stale session".
+
+**Why:** locally, adk web stores sessions in SQLite (`.adk/`). The chat upload
+and the call write to the same session at the same time, and ADK's SQLite
+session service refuses the second write. Cloud Run keeps sessions in memory
+(`main.py`, `memory://`), which has no such check, so the live app was not
+affected (the upload worked on Cloud Run on 6 Dec).
+
+**Fix:** run locally with in-memory sessions, like Cloud Run:
+
+```bash
+adk web --no-reload --session_service_uri memory://
+```
+
+**Also:** attach the card first, then press the call button. In one test the
+page still had an old session ID in its URL (from before a restart, so `404`);
+the call then started in one new session and the upload created another, and
+`read_ecard` on the call found no card. Card first (or **New Session** first)
+keeps both in one session. The README's "Try it yourself" says so.

@@ -76,7 +76,9 @@ Use Chrome on a laptop or an Android phone, and allow the microphone.
 2. Download a [sample e-card](docs/sample_ecards/care_supreme_sharp.png).
    Attach it with the **paperclip** (on a phone: **+**) and press send. Buddy
    replies in the chat with what it read.
-3. Press the **call (phone) button** and talk. Some things to say:
+3. Then press the **call (phone) button** and talk. Card first, then the
+   call: both stay in the same session, so Buddy finds the card. If the page
+   was open from an earlier visit, click **New Session** first. Some things to say:
 
 | Language | Say | Buddy should |
 |---|---|---|
@@ -243,7 +245,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **155 unit tests** (no model calls) run on every push before deploying.
+- **157 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -294,15 +296,27 @@ Asked in Hinglish, answered in Hindi:
 
 <img src="docs/screenshots/09_ge_insights_hinglish.png" width="620" alt="Hinglish question">
 
+Asked in Benglish (Bengali in English letters), answered in Bengali: the
+officer names themself and approves a pre-auth draft; the desk moves PA-2010
+from `draft` to `submitted` and records the officer:
+
+<img src="docs/screenshots/12_ge_preauth_bengali.png" width="620" alt="Bengali pre-auth approval in Gemini Enterprise">
+
 The history is 1,177 synthetic conversations plus anonymised live ones; each
 answer says how many are synthetic.
 
-### The voice agent (adk web, Hindi call)
+### The voice agent (adk web, Hindi and Bengali calls)
 
 Live transcripts of a call: the caller's speech on the right, Buddy's on the
 left, with Gemini Live's voice activity signals.
 
 <img src="docs/screenshots/10_voice_agent_hindi.png" width="900" alt="Voice agent">
+
+A Bengali call: Buddy saves the cashless pre-auth draft (PA-2011) and reads
+the number back digit by digit, checks its status with `preauth_status` when
+asked, and books a callback from a claims officer, all in Bengali:
+
+<img src="docs/screenshots/13_voice_agent_bengali.png" width="900" alt="Voice agent, Bengali call">
 
 ### On a phone, from the QR code
 
@@ -336,8 +350,8 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 155 tests, no model calls
-adk web --no-reload                                   # open http://localhost:8000, choose bima_buddy, press the call button
+pytest tests -q                                       # 157 tests, no model calls
+adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
 Measure a call from the live service's trace:

@@ -58,3 +58,39 @@ def test_get_secret_reads_secret_manager_even_if_env_var_is_set(monkeypatch):
     assert config.get_secret("db-password") == "s3cret"  # cached
     assert fake.calls == ["projects/demo/secrets/db-password/versions/latest"]
     config.get_secret.cache_clear()
+
+
+def test_call_transcription_gets_language_hints():
+    from google.genai import types
+
+    config = types.LiveConnectConfig(input_audio_transcription=types.AudioTranscriptionConfig())
+    models.add_language_hints(config)
+    assert config.input_audio_transcription.language_codes == ["hi-IN", "bn-IN", "en-IN"]
+    assert config.output_audio_transcription.language_codes == ["hi-IN", "bn-IN", "en-IN"]
+
+
+def test_live_connect_adds_hints_before_opening(monkeypatch):
+    import asyncio
+    import contextlib
+
+    from google.adk.models import Gemini, LlmRequest
+    from google.genai import types
+
+    seen = {}
+
+    @contextlib.asynccontextmanager
+    async def fake_connect(self, llm_request):
+        seen["codes"] = llm_request.live_connect_config.input_audio_transcription.language_codes
+        yield "connection"
+
+    monkeypatch.setattr(Gemini, "connect", fake_connect)
+    model = models.live_model()
+    assert isinstance(model, models.LiveGemini)
+    request = LlmRequest(live_connect_config=types.LiveConnectConfig())
+
+    async def open_call():
+        async with model.connect(request) as connection:
+            return connection
+
+    assert asyncio.run(open_call()) == "connection"
+    assert seen["codes"] == ["hi-IN", "bn-IN", "en-IN"]
