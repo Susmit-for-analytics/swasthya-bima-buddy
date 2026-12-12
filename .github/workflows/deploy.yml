@@ -1,12 +1,17 @@
-# Runs the tests on every push and pull request. When a push to main passes
-# them, two deploys run side by side:
-#   deploy       the voice agent (bima_buddy) to Cloud Run
-#   deploy-desk  the Claims Desk (claims_desk + Insights) to Agent Runtime,
-#                which the Gemini Enterprise app calls
+# GitHub Actions: test, then deploy.
 #
-# GitHub logs in to Google Cloud with Workload Identity Federation: no key is
-# stored anywhere. It needs three repository variables (Settings > Secrets and
-# variables > Actions > Variables): GCP_PROJECT, WIF_PROVIDER, DEPLOYER_SA.
+# What happens on a push to main:
+#
+#   test  ──┬──>  deploy-voice   voice agent (bima_buddy)  -> Cloud Run
+#           └──>  deploy-desk    Claims Desk (claims_desk) -> Agent Runtime (used by Gemini Enterprise)
+#
+# On a pull request only "test" runs. If a test fails, nothing is deployed.
+#
+# Login to Google Cloud uses Workload Identity Federation (no key file).
+# It needs 3 repository variables (Settings > Secrets and variables > Actions > Variables):
+#   GCP_PROJECT   the project ID
+#   WIF_PROVIDER  the Workload Identity provider
+#   DEPLOYER_SA   the service account GitHub acts as
 
 name: Test and deploy
 
@@ -14,90 +19,63 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:        # adds a "Run workflow" button on the Actions tab
+  workflow_dispatch:          # adds a "Run workflow" button on the Actions tab
 
-# Least privilege for the workflow's GitHub token:
-#   contents: read   check out the code
-#   id-token: write  ask GitHub for the signed ID token that WIF exchanges
 permissions:
-  contents: read
-  id-token: write
+  contents: read              # read the code
+  id-token: write             # needed for the Workload Identity login
 
-# Never run two deploys of the same branch at once; queue the newer one.
+# One run at a time: a second push waits until the first run is finished.
 concurrency:
   group: deploy-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+
+  # 1. Run the unit tests (no Google Cloud login needed).
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-          cache: pip                            # reuse downloaded packages between runs
-          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pytest tests -v
 
-      - name: Install packages
-        run: pip install -r requirements-dev.txt
-
-      - name: Run tests (no model calls, no credentials needed)
-        run: pytest tests -v
-
-  deploy:
-    needs: test                                 # only if every test passed
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  # 2. Deploy the voice agent to Cloud Run (deploy.sh runs `gcloud run deploy`).
+  deploy-voice:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the code
-        uses: actions/checkout@v7
-
-      - name: Log in to Google Cloud (Workload Identity Federation)
-        uses: google-github-actions/auth@v3
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.DEPLOYER_SA }}
-
-      - name: Set up gcloud
-        uses: google-github-actions/setup-gcloud@v3
-
-      - name: Deploy to Cloud Run
-        run: bash deploy.sh
+      - uses: google-github-actions/setup-gcloud@v3
+      - run: bash deploy.sh
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}
 
+  # 3. Deploy the Claims Desk to Agent Runtime (deploy_desk.py runs `agents-cli deploy`).
+  #    --update-only: update the existing agent, never create a second one.
   deploy-desk:
     needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - name: Check out the code
-        uses: actions/checkout@v7
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v7
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-
-      - name: Install agents-cli
-        run: pip install google-agents-cli==1.17.0
-
-      - name: Log in to Google Cloud (Workload Identity Federation)
-        uses: google-github-actions/auth@v3
+      - run: pip install google-agents-cli==1.17.0
+      - uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.DEPLOYER_SA }}
-
-      - name: Set up gcloud
-        uses: google-github-actions/setup-gcloud@v3
-
-      # Updates the existing bima-claims-desk agent in place (5 to 10 minutes);
-      # --ci refuses to create a second one.
-      - name: Deploy the Claims Desk to Agent Runtime
-        run: python scripts/deploy_desk.py --ci
+      - uses: google-github-actions/setup-gcloud@v3
+      - run: python scripts/deploy_desk.py --update-only
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}

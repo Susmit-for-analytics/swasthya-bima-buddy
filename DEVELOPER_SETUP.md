@@ -37,6 +37,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 15. [Live link for judges](#live-link-for-judges)
 16. [QR code at the hospital insurance desk](#qr-code-at-the-hospital-insurance-desk)
 17. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
+18. [How the deploy files fit together (clean-up, 8 Dec)](#how-the-deploy-files-fit-together-clean-up-8-dec)
 
 ## Files
 
@@ -2239,10 +2240,11 @@ The workflow is `.github/workflows/deploy.yml`:
 | `permissions: contents: read, id-token: write` | the workflow may read the code and ask GitHub for the signed ID token used by WIF; nothing else |
 | `concurrency` | two deploys of the same branch never run at once; the newer waits |
 | job `test` | installs `requirements-dev.txt` on Python 3.12 and runs `pytest tests`. The tests make no model calls, so no Google login is needed |
-| job `deploy` | `needs: test`, so it runs only if every test passed, and only for pushes to `main` (not pull requests) |
+| job `deploy-voice` | `needs: test`, so it runs only if every test passed, and only for pushes to `main` (not pull requests) |
 | `google-github-actions/auth@v3` | the WIF login from Step 3 |
 | `google-github-actions/setup-gcloud@v3` | installs gcloud, already logged in |
 | `bash deploy.sh` | the same script as the deploy by hand in Step 2 |
+| job `deploy-desk` | added later for the Claims Desk (see Claims Desk, Step 8): installs agents-cli and runs `python scripts/deploy_desk.py --update-only` |
 
 **4a. Add three repository variables.** On GitHub, open the repository, then
 **Settings > Secrets and variables > Actions > Variables tab > New
@@ -2273,7 +2275,7 @@ git push
 ```
 
 **4c. Watch it.** Open the **Actions** tab on GitHub. The run shows two jobs,
-`test` then `deploy`; click one to see each step's log. When `deploy`
+`test` then `deploy-voice`; click one to see each step's log. When `deploy-voice`
 finishes, test the new revision through the proxy as in Step 2.
 
 ## Claims Desk: the same brain for hospital and insurer staff (Agent Runtime + Gemini Enterprise)
@@ -2368,8 +2370,9 @@ One-time: install agents-cli (`uv tool install google-agents-cli`, version
 1.17 or later). Then, from the project root:
 
 ```bash
-python scripts/deploy_desk.py            # copy + deploy, 5 to 10 minutes
-python scripts/deploy_desk.py --status   # if the command timed out: the deploy keeps going
+python scripts/deploy_desk.py              # copy + deploy, 5 to 10 minutes
+python scripts/deploy_desk.py --dry-run    # copy + show what would be deployed, change nothing
+cd desk_runtime && agents-cli deploy --status   # if the command timed out: the deploy keeps going
 ```
 
 **Result:**
@@ -2497,15 +2500,19 @@ Runtime directly, now inside the app desk staff use.
 **What:** `.github/workflows/deploy.yml` has a third job, `deploy-desk`. After
 the tests pass on a push to `main`, it runs next to the Cloud Run deploy:
 installs agents-cli, logs in with Workload Identity Federation as the same
-`deployer` service account, and runs `python scripts/deploy_desk.py --ci`.
+`deployer` service account, and runs
+`python scripts/deploy_desk.py --update-only`.
 
 **Why it updates and never duplicates:** `deployment_metadata.json` (the
-agent's ID) is not in git. So the script looks up the Agent Runtime agent
-named `bima-claims-desk` through the API, writes its ID into
-`deployment_metadata.json`, and passes `--update-only`. A push replaces the
-code of the same agent; the Gemini Enterprise registration keeps pointing at
-it. If the agent does not exist, `--ci` stops with an error instead of
-creating a new one.
+agent's ID) is not in git, so on a fresh checkout agents-cli finds the agent
+by its name, `bima-claims-desk` (`--service-name`). `--update-only` makes it
+fail instead of creating a second agent. A push replaces the code of the same
+agent; the Gemini Enterprise registration keeps pointing at it.
+
+**Why one at a time:** Agent Runtime refuses an update while another is still
+running (`not in ACTIVE state. Current state: UPDATING`). The workflow's
+`concurrency` setting runs one workflow at a time, so a second push waits
+for the first deploy to finish.
 
 **One-time:** the deployer needs one more role to update Agent Runtime:
 
@@ -2517,7 +2524,7 @@ It can already act as `bima-buddy-sa` (Service Account User, from the Cloud
 Run setup), which the desk runs as.
 
 **Result:** after the push, the Actions run shows three jobs: `test`, then
-`deploy` and `deploy-desk` side by side.
+`deploy-voice` and `deploy-desk` side by side.
 
 ## Insights for insurers: BigQuery, inside Gemini Enterprise
 
@@ -3024,3 +3031,105 @@ What it says:
 - These are server times; the caller also waits for Gemini Live's
   end-of-speech silence and the network.
 
+## How the deploy files fit together (clean-up, 8 Dec)
+
+**Status:** changed in the code on 8 Dec 2026 and checked with dry runs and
+the unit tests, but **not pushed and not deployed**. It is the judges'
+evaluation week (7 to 13 Dec), and a push to `main` redeploys both apps. The
+live Cloud Run service and the Claims Desk still run the 6 Dec code, which
+works the same way.
+
+### Two apps, two Dockerfiles
+
+The repo holds two apps that run in two different places, so each has its
+own container:
+
+| | `Dockerfile` (repo root) | `desk_runtime/Dockerfile` |
+|---|---|---|
+| App | the voice agent, for the family | the Claims Desk, for hospital and insurer staff |
+| Runs on | Cloud Run | Agent Runtime |
+| Built by | `gcloud run deploy --source .` (in `deploy.sh`) | `agents-cli deploy` (in `scripts/deploy_desk.py`) |
+| Code copied in | `main.py` + `bima_buddy/` | `app/` + `claims_desk/` + `bima_buddy/` |
+| Server it starts | `uvicorn main:app`: the adk web page and the Live voice WebSocket | `uvicorn app.fast_api_app:app`: the API Gemini Enterprise calls (`:streamQuery`, A2A) |
+
+The two images start different servers with different code. Each deploy tool
+looks for a `Dockerfile` in the folder it builds: Cloud Run uses the repo
+root, Agent Runtime uses `desk_runtime/`. So one Dockerfile cannot serve both.
+
+### `desk_runtime/agents-cli-manifest.yaml`
+
+The settings file of agents-cli for the desk (like a `package.json`). agents-cli
+wrote it when the desk project was created and reads it on every
+`agents-cli deploy`:
+
+| Setting | Meaning |
+|---|---|
+| `deployment_target: agent_runtime` | deploy to Agent Runtime (not Cloud Run or GKE); without the manifest, `agents-cli deploy` does not know where to deploy |
+| `agent_directory: "app"` | the agent code is in `desk_runtime/app/` |
+| `name: bima-claims-desk`, `region: us-central1` | the default agent name and region |
+| `framework: google-adk`, `is_a2a: true` | an ADK agent that also serves the A2A protocol |
+| `identity_default: service_account` | run as a service account (`bima-buddy-sa`), not as an agent identity |
+| `create_params`, `cicd_runner: skip` | the choices recorded when the project was created |
+
+### `scripts/deploy_desk.py`: from 161 lines to 58
+
+**What it does now**, and nothing else:
+
+1. Copies `bima_buddy/` and `claims_desk/` into `desk_runtime/`. agents-cli
+   deploys only that one folder, and the desk's code lives at the repo root
+   (the voice agent shares `bima_buddy/`). The copies are git-ignored.
+2. Runs one `agents-cli deploy` with the project, region, agent name, service
+   account and environment variables. Any extra flag is passed on to agents-cli.
+
+```bash
+python scripts/deploy_desk.py                  # copy + deploy (5 to 10 minutes)
+python scripts/deploy_desk.py --update-only    # the same, but never create a second agent (CI)
+python scripts/deploy_desk.py --dry-run        # copy + show what would be deployed, change nothing
+cd desk_runtime && agents-cli deploy --status  # if the command timed out: the deploy keeps going
+```
+
+**Why the rest could go:** agents-cli 1.17 already does what the old script
+did by hand.
+
+| Old code | Why it was there | Now |
+|---|---|---|
+| `find_desk()` + `remember_desk()` (REST calls to the Agent Platform API) | a fresh GitHub checkout has no `deployment_metadata.json`, so the script looked up the agent's ID itself | agents-cli finds the agent by its name (`--service-name bima-claims-desk`) when that file is missing |
+| `wait_until_idle()` + one retry (`--ci`) | two quick pushes collided: `not in ACTIVE state. Current state: UPDATING` | the workflow's `concurrency` setting runs one workflow at a time; a second push waits |
+| `--ci` (refuse to create a second agent) | keep the Gemini Enterprise registration pointing at the same agent | agents-cli's own `--update-only` |
+| `--status`, `--stage-only` | small extras | `cd desk_runtime && agents-cli deploy --status`; `--dry-run` also copies |
+
+**Result** (dry runs, nothing deployed):
+
+```
+python scripts/deploy_desk.py --dry-run
+  ✅ Target engine: updates projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID
+  ✅ IAM permissions: aiplatform.reasoningEngines.update granted
+  ✅ Service account: bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com exists and you can act as it
+```
+
+With `desk_runtime/deployment_metadata.json` moved aside (what GitHub Actions
+sees), `--update-only --dry-run` found the same `ENGINE_ID` by name and printed
+`--update-only: an absent engine fails the deploy rather than being created.`
+The file was put back afterwards. All 155 unit tests pass.
+
+### `.github/workflows/deploy.yml`: shorter, one comment per job
+
+```
+test  ──┬──>  deploy-voice   voice agent (bima_buddy)  -> Cloud Run
+        └──>  deploy-desk    Claims Desk (claims_desk) -> Agent Runtime (used by Gemini Enterprise)
+```
+
+| Job | Runs when | What it does |
+|---|---|---|
+| `test` | every push and pull request | installs `requirements-dev.txt`, runs `pytest tests` (no Google login needed) |
+| `deploy-voice` | push to `main`, tests passed | Workload Identity login, then `bash deploy.sh` (`gcloud run deploy`) |
+| `deploy-desk` | push to `main`, tests passed | installs agents-cli, Workload Identity login, then `python scripts/deploy_desk.py --update-only` |
+
+Changes: one line per step and one comment per job; the job `deploy` is
+renamed `deploy-voice`; the pip cache settings are gone (they only made runs
+a little faster). The same steps run as before. The YAML was checked to parse.
+
+**After the evaluation, when this is pushed:** the Actions tab should show
+`test`, then `deploy-voice` and `deploy-desk` side by side. Then check the
+Claims Desk in Gemini Enterprise with one question (for example "List the
+pre-auth drafts") to confirm it updated the same agent.
