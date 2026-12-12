@@ -292,6 +292,29 @@ Unusual days (anomaly detection) and a 7-day forecast:
 <img src="docs/screenshots/07_ge_insights_anomalies.png" width="620" alt="Anomalies">
 <img src="docs/screenshots/08_ge_insights_forecast.png" width="620" alt="Forecast">
 
+Open business questions, answered from data. The desk's Insights agent (ADK
+`BigQueryToolset`, read-only SQL on BigQuery) writes and runs the queries
+itself; the desk adds its own Cloud SQL records where they help.
+
+"Which treatments were approved most, and what are the odds a cashless
+pre-auth is approved, from the last 21 days?" It says first what the data can
+and cannot answer (it records coverage outcomes, not the insurer's final
+decision), gives the covered rate per topic over 370 conversations, and adds
+the desk's 12 real pre-auth drafts from Cloud SQL (6 submitted, 2 returned,
+4 waiting):
+
+<img src="docs/screenshots/14_ge_insights_approval_odds.png" width="620" alt="Approval odds by topic">
+<img src="docs/screenshots/15_ge_insights_approval_table.png" width="620" alt="Covered, partly covered and not covered per topic, plus the desk's pre-auth drafts">
+
+"Which type of request has the most spending; should we improve the
+reimbursement or the cashless process?" Room rent leads (₹86,62,500 estimated
+over 269 conversations), with spend, misunderstanding and first-contact
+resolution per topic. The data does not tag cashless versus reimbursement, so
+instead of guessing, it says so and recommends starting to tag it:
+
+<img src="docs/screenshots/16_ge_insights_spend.png" width="620" alt="Spending by topic">
+<img src="docs/screenshots/17_ge_insights_spend_table.png" width="620" alt="Spend, misunderstanding and first-contact resolution per topic">
+
 Asked in Hinglish, answered in Hindi:
 
 <img src="docs/screenshots/09_ge_insights_hinglish.png" width="620" alt="Hinglish question">
