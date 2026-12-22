@@ -1,4 +1,4 @@
-"""Checks the voice trace plugin and the barge-in log builder. No audio, no model calls.
+"""Checks the voice trace plugin and call_turns.py. No audio, no model calls.
 
 Run:
     pytest tests/test_voice_trace.py -v
@@ -14,27 +14,18 @@ from google.adk.events import Event
 from google.genai import types
 
 from bima_buddy.agent import app
-from bima_buddy.voice_trace import VoiceTracePlugin, label_heard, mentions_room
+from bima_buddy.voice_trace import VoiceTracePlugin, script_of
 
 ROOT = Path(__file__).resolve().parent.parent
-spec = importlib.util.spec_from_file_location("bargein_from_logs", ROOT / "scripts" / "bargein_from_logs.py")
-from_logs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(from_logs)
 spec = importlib.util.spec_from_file_location("call_turns", ROOT / "scripts" / "call_turns.py")
 call_turns = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(call_turns)
 
 
-def test_labels_the_test_phrases_in_every_script():
-    assert label_heard("Mujhe cashless aur reimbursement claim ka process samjhaiye") == "question"
-    assert label_heard("मुझे कैशलेस और रीइंबर्समेंट क्लेम का पूरा प्रोसेस समझाइए") == "question"
-    assert label_heard("ক্যাশলেস আর রিইমবার্সমেন্ট ক্লেমের পুরো প্রসেস") == "question"
-    assert label_heard("मुझे पॉलिसी क्लेम रीइम्बर्समेंट में कुछ डिटेल्स चाहिए।") == "question"  # seen on Cloud Run
-    assert label_heard("रुकिए! प्राइवेट रूम छह हज़ार का है") == "interruption"
-    assert label_heard("একটু থামুন! প্রাইভেট রুম ছয় হাজার টাকা") == "interruption"
-    assert label_heard("haan ji") == "other"
-    assert mentions_room("आप कितने दिन रुकेंगे? कमरे का किराया...") is True
-    assert mentions_room("Cashless mein hospital TPA ko form bhejta hai") is False
+def test_script_of_each_language():
+    assert script_of("मुझे कैशलेस क्लेम चाहिए") == "devanagari"
+    assert script_of("আমার একটা হেলথ ইনস্যুরেন্স") == "bengali"
+    assert script_of("Mujhe cashless claim chahiye") == "latin"
 
 
 def test_voice_agent_is_served_with_the_plugin():
@@ -42,7 +33,7 @@ def test_voice_agent_is_served_with_the_plugin():
     assert [p.name for p in app.plugins][0] == "voice_trace"  # then Model Armor (test_guardrails.py)
 
 
-def test_plugin_logs_labels_and_timing_but_no_words():
+def test_plugin_logs_timing_and_script_but_no_words():
     lines = []
     plugin = VoiceTracePlugin(emit=lambda text, **_: lines.append(json.loads(text)))
     ctx = SimpleNamespace(session=SimpleNamespace(id="s1"))
@@ -64,59 +55,13 @@ def test_plugin_logs_labels_and_timing_but_no_words():
     kinds = [line["voice_trace"] for line in lines]
     assert kinds == ["speech_start", "heard", "audio_start", "interrupted", "turn_end"]
     assert lines[0]["audio_offset"] == "0.360s"
-    assert lines[1]["label"] == "interruption" and lines[1]["script"] == "devanagari"
-    assert lines[4]["mentions_room"] is True and lines[4]["interrupted"] is True
+    assert lines[1]["script"] == "devanagari" and lines[1]["words"] == 3
+    assert lines[4]["interrupted"] is True and lines[4]["words"] == 5
     assert "रूम" not in json.dumps(lines, ensure_ascii=False)  # no words in the log
 
 
 def _line(kind, t, **fields):
     return {"voice_trace": kind, "session": fields.pop("session", "aaaa1111"), "t": t} | fields
-
-
-def test_builds_trials_from_speech_signals():
-    # Shaped like a real trace (synthetic speech through Runner.run_live, 6 Dec 2026):
-    # the transcript arrives together with speech_end.
-    speech_call = [
-        # trial 1: interrupted at once, reply about the room 0.68 s after the caller stopped
-        _line("speech_start", 10.0), _line("heard", 12.0, label="question", finished=True),
-        _line("speech_end", 12.0), _line("audio_start", 12.5),
-        _line("speech_start", 15.3), _line("interrupted", 15.3),
-        _line("turn_end", 15.3, interrupted=True, mentions_room=False),
-        _line("heard", 18.0, label="interruption", finished=True), _line("speech_end", 18.0),
-        _line("audio_start", 18.68), _line("turn_end", 25.0, interrupted=False, mentions_room=True),
-        # trial 2: Buddy talked over the caller; reply not about the room
-        _line("speech_start", 40.0), _line("heard", 41.0, label="question", finished=True),
-        _line("speech_end", 41.0), _line("audio_start", 41.5),
-        _line("speech_start", 44.0), _line("heard", 46.0, label="other", finished=True), _line("speech_end", 46.0),
-        _line("turn_end", 50.0, interrupted=False, mentions_room=False),
-        _line("audio_start", 50.4), _line("turn_end", 55.0, interrupted=False, mentions_room=False),
-    ]
-    noise_call = [
-        _line("speech_start", 100.0, session="bbbb2222"),
-        _line("heard", 101.0, label="question", finished=True, session="bbbb2222"),
-        _line("speech_end", 101.0, session="bbbb2222"), _line("audio_start", 101.5, session="bbbb2222"),
-        _line("speech_start", 104.0, session="bbbb2222"), _line("interrupted", 104.1, session="bbbb2222"),
-        _line("speech_end", 105.0, session="bbbb2222"),
-    ]
-    calls = from_logs.sessions_in_order(noise_call + speech_call)
-    rows = from_logs.to_rows(calls, [("Hindi", "quiet"), ("Hindi", "noise_only")])
-
-    first, second, noise = rows
-    assert (first["buddy_stopped"], first["stop_time_s"], first["understood"], first["reply_latency_s"]) == (
-        "yes", "0.00", "yes", "0.68")
-    assert "speech 2.8 s into the answer, heard as interruption" in first["notes"]
-    assert (second["buddy_stopped"], second["understood"], second["reply_latency_s"]) == ("no", "check", "4.40")
-    assert noise["condition"] == "noise_only" and noise["buddy_stopped"] == "yes"  # a false barge-in
-    assert noise["stop_time_s"] == "" and noise["understood"] == ""
-    assert [r["trial_id"] for r in rows] == ["T01", "T02", "T03"]
-
-
-def test_old_traces_without_speech_signals_still_split():
-    call = [_line("heard", 1.0, label="question", finished=True), _line("audio_start", 1.0),
-            _line("interrupted", 2.8), _line("heard", 6.0, label="interruption", finished=True),
-            _line("audio_start", 6.0)]
-    (row,) = from_logs.to_rows(from_logs.sessions_in_order(call), [("Hindi", "quiet")])
-    assert row["buddy_stopped"] == "no"  # without speech_start the trace cannot tie the stop to the caller
 
 
 def test_call_turns_splits_calls_and_finds_natural_barge_ins():

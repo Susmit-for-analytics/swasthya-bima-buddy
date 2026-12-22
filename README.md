@@ -245,7 +245,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **157 unit tests** (no model calls) run on every push before deploying.
+- **152 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -373,7 +373,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 157 tests, no model calls
+pytest tests -q                                       # 152 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 

@@ -1,8 +1,7 @@
 """Per-turn timing of real calls: reply latency, tools, and natural barge-ins.
 
-bargein_from_logs.py needs the scripted test (a long question, then an
-interruption). This script works on ANY call: for every caller turn it reads,
-from the voice trace in Cloud Logging (bima_buddy/voice_trace.py, no words):
+Works on any real call: for every caller turn it reads, from the voice trace
+in Cloud Logging (bima_buddy/voice_trace.py, no words logged):
 
     reply_s       end of the caller's speech -> Buddy's first audio
                   (turn-taking latency; may be a short "let me check")
@@ -24,8 +23,10 @@ Run from the project root:
 import argparse
 import csv
 import datetime as dt
-import importlib.util
+import json
+import shutil
 import statistics
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,9 +36,16 @@ LANGUAGE = {"devanagari": "Hindi", "bengali": "Bengali", "latin": "English/Hingl
 FIELDS = ["session", "call", "turn", "time_ist", "language", "words", "barge_in", "buddy_stopped", "stop_s",
           "reply_s", "tools", "answer_s"]
 
-_spec = importlib.util.spec_from_file_location("bargein_from_logs", ROOT / "scripts" / "bargein_from_logs.py")
-_logs = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_logs)
+
+
+def read_cloud_logging(since: str) -> list[dict]:
+    """The voice trace lines of the Cloud Run service from the last `since` (e.g. 12h)."""
+    gcloud = shutil.which("gcloud") or shutil.which("gcloud.cmd")
+    query = ('resource.type="cloud_run_revision" AND resource.labels.service_name="bima-buddy" '
+             'AND jsonPayload.voice_trace:*')
+    out = subprocess.run([gcloud, "logging", "read", query, f"--freshness={since}", "--limit=20000",
+                          "--format=json"], capture_output=True, text=True, encoding="utf-8", check=True)
+    return [entry["jsonPayload"] for entry in json.loads(out.stdout or "[]")]
 
 
 def _offset(line: dict) -> float | None:
@@ -142,7 +150,7 @@ def main() -> None:
     args = parser.parse_args()
 
     wanted = tuple(s.strip() for s in args.session.split(",") if s.strip())
-    lines = [x for x in _logs.read_cloud_logging(args.since) if x["session"].startswith(wanted)]
+    lines = [x for x in read_cloud_logging(args.since) if x["session"].startswith(wanted)]
     rows = to_rows(lines)
     for r in rows:
         print(f"{r['session']} c{r['call']} t{r['turn']:02} {r['time_ist'][11:]} {r['language']:8} "

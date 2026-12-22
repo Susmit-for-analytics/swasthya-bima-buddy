@@ -39,6 +39,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 17. [Barge-in in a noisy ward (Hindi, Bengali)](#barge-in-in-a-noisy-ward-hindi-bengali)
 18. [How the deploy files fit together (clean-up, 8 Dec)](#how-the-deploy-files-fit-together-clean-up-8-dec)
 19. [Fixes found in the end-to-end check (12 to 13 Dec)](#fixes-found-in-the-end-to-end-check-12-to-13-dec)
+20. [Deploy commands: gcloud, agents-cli, adk deploy](#deploy-commands-gcloud-agents-cli-adk-deploy)
 
 ## Files
 
@@ -66,7 +67,6 @@ claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
 desk_runtime/           deploy folder for Agent Runtime (Dockerfile, manifest, FastAPI app)
 tests/                  checks that run without calling any model
-  manual/bargein_log.csv  the barge-in trials (written by bargein_from_logs.py)
   manual/call_turns.csv   every turn of real calls (written by call_turns.py)
 conftest.py             lets pytest import bima_buddy and claims_desk
 scripts/
@@ -76,8 +76,6 @@ scripts/
   handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
   deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
   load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
-  bargein_from_logs.py  fills the barge-in log from the voice agent's trace in Cloud Logging
-  bargein_summary.py    turns the barge-in log into the results table
   call_turns.py         per-turn reply latency and natural barge-ins of any real call
   model_armor_check.py  screens sample texts with the Model Armor template, prints the verdicts
   gmail_authorize.py    one-time Gmail sign-in of Buddy's account; stores the token in Secret Manager
@@ -121,7 +119,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 157 tests pass. They make no model calls.
+**3. Run the tests.** You should see 152 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -2832,83 +2830,22 @@ For every live event it writes one JSON line to Cloud Logging:
 | Line | When |
 |---|---|
 | `speech_start`, `speech_end` | Gemini Live's voice detection: the caller started / stopped speaking. These come because `main.py` turns on `explicit_vad_signal` for every call (it only adds signals; turn-taking is unchanged) |
-| `heard` | what the caller said, as a label: `question`, `interruption` or `other` (matched on word stems, since Gemini Live spells रीइंबर्समेंट / रीइम्बर्समेंट differently) |
+| `heard` | the caller spoke: the script (`latin`, `devanagari`, `bengali`) and the number of words |
 | `audio_start` | Buddy's first audio of a turn |
 | `interrupted` | Gemini Live's voice detection heard the caller over Buddy |
-| `turn_end` | Buddy's turn ended or was cut off, with `mentions_room` (did the reply talk about the room, rent or days?) |
+| `turn_end` | Buddy's turn ended or was cut off |
 | `tool` | Buddy called a tool, e.g. `estimate_out_of_pocket` |
 
-No words are logged: the labels are worked out on the server, so the log
-holds only labels, counts and timestamps. `scripts/bargein_from_logs.py`
-reads the lines back, splits each call into trials and writes
-`tests/manual/bargein_log.csv`:
+No words are logged, only scripts, counts and timestamps. All times are taken
+on the server; the browser adds its playback buffer and network time on top.
 
-| Column | How it is measured |
-|---|---|
-| `buddy_stopped` | Gemini Live sent `interrupted` while the caller spoke over Buddy's answer. For `noise_only` that is a false barge-in |
-| `stop_time_s` | from `speech_start` of the interruption to `interrupted` |
-| `understood` | Buddy's reply talked about the room, rent or days, or it called the estimator |
-| `reply_latency_s` | from `speech_end` of the interruption to Buddy's first audio of the reply |
-| `notes` | session, how many seconds into the answer the caller spoke, what it was heard as |
-
-All times are taken on the server. The browser adds its own playback
-buffer and network time on top, so a caller hears a little later than this.
-
-What `reply_latency_s` means: Gemini Live decides the caller has finished
-after a short silence, then sends `speech_end` *in the same message* as the
-first audio of the reply. On Cloud Run this gap was 0.00 s: Buddy answers
-the moment Gemini Live decides the turn is over. The latency a caller feels
-is that end-of-speech wait, which the server cannot see. In the synthetic
-test it was about 0.45 s (speech ended at about 4.7 s of the input audio;
-`speech_end` came at `audio_offset` 5.16 s).
-
-`understood` is `yes`/`no` only when the caller used the test phrase (heard
-as `interruption`). If they said something else, it is `check`, with a note,
-and the summary leaves those trials out of the understood share.
-
-**Why speech signals, not the transcript:** the first check on Cloud Run
-showed that Gemini Live sends the caller's transcript only once they have
-finished, at the moment Buddy starts the reply. Timing from the transcript
-always gave about 0 s. Gemini Live's own speech start/end signals give the
-real moments.
-
-**Checked end to end with synthetic speech** (Windows text-to-speech,
-English, streamed through `Runner.run_live` with the real app and plugin):
-the question, then the interruption ("Stop! The private room costs six
-thousand rupees a day...") 2.8 s into Buddy's answer:
-
-```
-speech_start → interrupted        0.00 s   Buddy stopped as soon as Gemini Live detected speech
-speech_end   → Buddy's reply      0.68 s
-trial: buddy_stopped=yes, understood=yes (reply about the room), heard as interruption
-```
-
-**How to run it: 6 calls, one condition per call, in this order:**
-
-| Call | Language | Condition |
-|---|---|---|
-| 1 | Hindi | quiet |
-| 2 | Hindi | ward_noise |
-| 3 | Hindi | noise_only |
-| 4 | Bengali | quiet |
-| 5 | Bengali | ward_noise |
-| 6 | Bengali | noise_only |
-
-In each call: attach a sample e-card, start the call, then 5 times: ask the
-long question; about 3 seconds into Buddy's answer, interrupt (or, in a
-`noise_only` call, play a 3-second noise burst and stay quiet); let Buddy
-answer, then ask the long question again. End the call, start the next one.
-Calls without the long question (for example a quick check) are ignored.
-
-```bash
-python scripts/bargein_from_logs.py --from 16:30           # calls started at/after 16:30 IST: prints the trials
-python scripts/bargein_from_logs.py --from 16:30 --write   # ... and writes tests/manual/bargein_log.csv
-python scripts/bargein_summary.py              # the results table
-```
-
-If the calls were not in that order, pass it: `--plan Bengali:quiet,Hindi:quiet,...`
-(oldest call first). Screen recording (Win + Alt + R) is still worth doing:
-it is demo footage, and the only way to read `stop_time_s`.
+**Why speech signals, not the transcript:** Gemini Live sends the caller's
+transcript only once they have finished, at the moment Buddy starts the reply,
+so timing from the transcript always gave about 0 s. Gemini Live's own speech
+start/end signals give the real moments. Gemini Live sends `speech_end` in the
+same message as the first audio of the reply: the latency a caller feels is
+Gemini Live's end-of-speech wait (about 0.45 s in a synthetic test), which the
+server cannot see.
 
 **First natural conversation on Cloud Run (6 Dec 2026, Hindi then Bengali,
 quiet room, not the scripted trials).** The trace and the session's own
@@ -2935,39 +2872,13 @@ transcript showed:
   speaker volume. For the trials: moderate volume; on a phone the earpiece
   avoids it.
 
-If the calls were not one per condition, pick them by session ID (shown in
-adk web's session list) instead: `--session e3e4a2bf,9440d6c0 --plan Hindi:quiet,Hindi:quiet`.
-
-**Result so far (6 Dec 2026, 2 Hindi calls in a quiet room, 4 trials):**
-
-```bash
-python scripts/bargein_from_logs.py --since 12h --session e3e4a2bf,9440d6c0 --plan Hindi:quiet,Hindi:quiet --write
-python scripts/bargein_summary.py
-```
-
-| Trial | Buddy stopped | Understood | Reply latency | Note from the trace |
-|---|---|---|---|---|
-| T01 | no | check | 39.7 s | speech 30.4 s into the answer, not the test phrase; 7 utterances over the answer |
-| T02 | no | no | - | Buddy did not start answering this question |
-| T03 | **yes, at once (0.0 s)** | **yes** | 54.1 s | the test phrase, 7.4 s into the answer; reply waited on a policy lookup |
-| T04 | **yes** | check | **0.07 s** | speech 8.9 s into the answer, not the test phrase; 6 utterances over the answer |
-
-| Language | Condition | Trials | Buddy stopped (barge-in) | Understood the interruption | Median stop time | Median reply latency |
-|---|---|---|---|---|---|---|
-| Hindi | quiet | 4 | 2/4 (50%) | 1/2 (50%) | 0.0 s | 39.7 s |
-
-What it says:
-- When Buddy did stop, it stopped **at the same instant** the caller started
-  speaking (stop time 0.0 s), and a reply that needed no tool came 0.07 s
-  after the caller finished.
-- The long latencies (40 to 54 s) are the Policy Expert lookup, not the
-  voice model. They are from before the LOW-thinking fix above (11 to 28 s).
-- The two "no" trials are both from the first call (e3e4a2bf). In T01 the
-  speech came 30.4 s after the answer started, probably after Buddy had
-  already gone quiet, so there was nothing to stop. In T02 Buddy never
-  started answering the question.
-- Still to do: ward noise and noise-only calls, and Bengali, with the test
-  phrase about 5 times per call.
+**The scripted protocol was replaced.** We first planned 6 calls of 5 scripted
+interruptions each (a fixed test phrase, quiet / ward noise / noise only), with
+two scripts that turned the trace into a trial log. Only 4 trials were ever
+recorded (2 Hindi calls, quiet room; Buddy stopped at once, 0.0 s, when it
+stopped). Real calls turned out to be better evidence, so the measurement now
+comes from `scripts/call_turns.py` (below), which works on any call, and the
+scripted-protocol scripts were removed on 22 Dec.
 
 ### Every turn of a real call: reply latency and natural barge-ins
 
@@ -3247,3 +3158,105 @@ page still had an old session ID in its URL (from before a restart, so `404`);
 the call then started in one new session and the upload created another, and
 `read_ecard` on the call found no card. Card first (or **New Session** first)
 keeps both in one session. The README's "Try it yourself" says so.
+
+## Deploy commands: gcloud, agents-cli, adk deploy
+
+The two apps deploy with two different tools. Both run in GitHub Actions on
+every push to `main` (section 18); this section is the commands themselves.
+
+| App | Where | Tool | Script |
+|---|---|---|---|
+| Voice agent (`bima_buddy`) | Cloud Run | `gcloud run deploy` | `deploy.sh` |
+| Claims Desk (`claims_desk`) | Agent Runtime | `agents-cli deploy` | `scripts/deploy_desk.py` |
+
+### Voice agent: `gcloud run deploy` (in `deploy.sh`)
+
+```bash
+gcloud run deploy bima-buddy \
+  --source . \
+  --project PROJECT_ID \
+  --region us-central1 \
+  --service-account bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com \
+  --timeout 3600 \
+  --session-affinity \
+  --memory 2Gi \
+  --cpu 2 \
+  --concurrency 20 \
+  --max-instances 5 \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=PROJECT_ID,TRACE_TO_CLOUD=true" \
+  --quiet
+```
+
+| Part | What it does |
+|---|---|
+| `bima-buddy` | the Cloud Run service name |
+| `--source .` | uploads this folder; Cloud Build builds the image from our `Dockerfile` and stores it in Artifact Registry |
+| `--project`, `--region` | where to deploy |
+| `--service-account` | the account the app runs as, with only the roles it needs |
+| `--timeout 3600` | allows calls of up to 60 minutes; a voice call is one long connection, and the default 5 minutes would cut it |
+| `--session-affinity` | tries to keep a caller on the same instance, because sessions are in memory |
+| `--memory 2Gi`, `--cpu 2` | the size of each instance |
+| `--concurrency 20` | at most 20 requests at once per instance |
+| `--max-instances 5` | caps the cost |
+| `--set-env-vars` | passes the project ID and turns on Cloud Trace |
+| `--quiet` | never stops to ask a question, which GitHub Actions needs |
+
+In `deploy.sh` the project, region, service name and service account are
+variables; the project comes from `GCP_PROJECT` in GitHub Actions, or from the
+gcloud config when run by hand. There is no public or private access flag, so
+a deploy keeps the service's current setting (public).
+
+By hand, from Windows cmd (plain `bash` in cmd is WSL):
+
+```
+"C:\Program Files\Git\bin\bash.exe" deploy.sh
+```
+
+### Claims Desk: `agents-cli deploy` (in `scripts/deploy_desk.py`)
+
+The script copies `bima_buddy/` and `claims_desk/` into `desk_runtime/`, then
+runs, inside `desk_runtime/`:
+
+```
+agents-cli deploy --project PROJECT_ID --region us-central1 --service-name bima-claims-desk --no-agent-identity --service-account bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --update-env-vars GOOGLE_CLOUD_PROJECT=PROJECT_ID,GOOGLE_GENAI_USE_ENTERPRISE=true --no-confirm-project
+```
+
+### The `adk deploy` equivalents (not used)
+
+ADK has its own deploy command. These are the equivalents, taken from the
+installed ADK 2.16 help (`adk deploy agent_engine --help`,
+`adk deploy cloud_run --help`); they have **not** been run. Run them from the
+project root. The `-test` names keep them away from the live apps.
+
+Claims Desk to Agent Runtime (ADK still calls it `agent_engine`):
+
+```
+adk deploy agent_engine --project=PROJECT_ID --region=us-central1 --display_name=bima-claims-desk-test --service_account=bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --extra_packages=bima_buddy claims_desk
+```
+
+- `--extra_packages=bima_buddy`: `claims_desk` imports from `bima_buddy`.
+- It creates a **new** agent. To update one: `--agent_engine_id=ENGINE_ID`
+  or `--update_if_exists`.
+
+Voice agent to Cloud Run:
+
+```
+adk deploy cloud_run --project=PROJECT_ID --region=us-central1 --service_name=bima-buddy-test --with_ui --session_service_uri=memory:// bima_buddy -- --service-account=bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --timeout=3600 --session-affinity --memory=2Gi --cpu=2
+```
+
+Everything after `--` goes straight to gcloud.
+
+**Why we do not use it:** `adk deploy` builds its own container, so it skips
+our `Dockerfile`, `main.py` and `desk_runtime/app/`; and each agent folder
+would need its own `requirements.txt` (ours are in the repo root and
+`desk_runtime/`).
+
+**Order of the options:** named options (`--project`, `--region`, ...) can go
+in any order; each value stays with its own option (`--region=us-central1` or
+`--region us-central1`). Fixed are: the command first (`adk deploy
+agent_engine`), and the agent folder (`claims_desk`), which has no `--` name
+and by convention goes last. `bima_buddy` here is the value of
+`--extra_packages`, not the agent: swapping them deploys the wrong agent. For
+`adk deploy cloud_run`, adk's options and the agent folder come before the lone
+`--`, gcloud's options after it. The same holds for `gcloud run deploy` and
+`agents-cli deploy`: named options in any order.

@@ -1,5 +1,0 @@
-trial_id,date,language,condition,trial,interruption,buddy_stopped,stop_time_s,understood,reply_latency_s,notes
-T01,2026-12-06 14:22,Hindi,quiet,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,check,39.67,"session e3e4a2bf; speech 30.4 s into the answer, heard as other; not the test phrase: check the reply by hand; 7 utterances over the answer"
-T02,2026-12-06 14:27,Hindi,quiet,2,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",no,,no,,session e3e4a2bf; Buddy did not start answering
-T03,2026-12-06 14:28,Hindi,quiet,3,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",yes,0.00,yes,54.08,"session e3e4a2bf; speech 7.4 s into the answer, heard as interruption"
-T04,2026-12-06 14:51,Hindi,quiet,1,"Rukiye! Private room chhe hazaar ka hai, humein kitna dena padega?",yes,0.00,check,0.07,"session 9440d6c0; speech 8.9 s into the answer, heard as other; not the test phrase: check the reply by hand; 6 utterances over the answer"

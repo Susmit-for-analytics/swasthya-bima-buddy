@@ -1,23 +1,21 @@
-"""Voice trace: logs the timing of each live voice turn, for the barge-in test.
+"""Voice trace: logs the timing of each live voice turn (latency and barge-in).
 
 An ADK plugin on the voice agent. For every live event it writes one JSON line
 to stdout, which Cloud Run sends to Cloud Logging as `jsonPayload`:
 
     speech_start   Gemini Live's voice detection: the caller started speaking
     speech_end     ... and stopped (needs explicit_vad_signal, set in main.py)
-    heard          what the caller said, as a label (input transcription)
+    heard          the caller spoke: script (latin, devanagari, bengali) and word count
     audio_start    Buddy started speaking (first audio chunk of a turn)
     interrupted    Gemini Live's voice detection heard the caller over Buddy
     turn_end       Buddy's turn finished or was cut off
     tool           Buddy called a tool
 
-No words are logged: what the caller said is reduced on the server to a
-label ("question", "interruption", "other"), and what Buddy said to one
-flag (did the reply talk about room rent or days?). The session ID and
-timestamps tie the lines together.
+No words are logged, only the script and the number of words. The session
+ID and timestamps tie the lines together.
 
-scripts/bargein_from_logs.py reads these lines back and fills
-tests/manual/bargein_log.csv, so nobody has to time the trials by hand.
+scripts/call_turns.py reads these lines back from Cloud Logging and gives,
+per turn, the reply latency and whether the caller barged in and Buddy stopped.
 """
 
 import json
@@ -27,48 +25,8 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.plugins.base_plugin import BasePlugin
 
-# The test's long question (cashless vs reimbursement), in the scripts Gemini
-# Live may write it in: Roman, Devanagari, Bengali.
-# Word stems, because Gemini Live spells the same word several ways
-# (रीइंबर्समेंट, रीइम्बर्समेंट, रिम्बर्समेंट ...).
-QUESTION_WORDS = (
-    "cash", "reimburs", "कैश", "रीइं", "रीइम", "रिइम", "रिम्ब", "रीम्ब",
-    "ক্যাশ", "রিইম", "রিম্ব", "রীইম",
-)
-# The test's interruption ("stop! the private room is 6,000, how much do we pay?").
-INTERRUPTION_WORDS = (
-    "room", "rukiye", "thamun", "6000", "6,000", "six thousand", "hazaar", "hajar", "private",
-    "रूम", "रुक", "प्राइव", "प्राईव", "हज़ार", "हजार", "छह", "६०००",
-    "রুম", "থাম", "প্রাইভ", "হাজার", "ছয়", "৬০০০",
-)
-# A reply that took up the interruption talks about the room, rent or days.
-ROOM_REPLY_WORDS = (
-    "room", "rent", "days", "estimate", "6,000", "6000",
-    "रूम", "कमरा", "कमरे", "किराया", "रेंट", "दिन", "अनुमान", "हज़ार", "हजार",
-    "রুম", "ঘর", "ভাড়া", "দিন", "আনুমানিক", "হাজার",
-)
-
-
-def _has_any(text: str, words: tuple[str, ...]) -> bool:
-    lowered = text.lower()
-    return any(re.search(re.escape(w), lowered) for w in words)
-
-
-def label_heard(text: str) -> str:
-    """What the caller said, as a label: interruption, question or other."""
-    if _has_any(text, INTERRUPTION_WORDS):
-        return "interruption"
-    if _has_any(text, QUESTION_WORDS):
-        return "question"
-    return "other"
-
-
-def mentions_room(text: str) -> bool:
-    """True if Buddy's reply talks about room rent, days or an estimate."""
-    return _has_any(text, ROOM_REPLY_WORDS)
-
-
 def script_of(text: str) -> str:
+    """The script a transcript is written in: bengali, devanagari or latin."""
     if re.search(r"[ঀ-৿]", text):
         return "bengali"
     if re.search(r"[ऀ-ॿ]", text):
@@ -77,7 +35,7 @@ def script_of(text: str) -> str:
 
 
 class VoiceTracePlugin(BasePlugin):
-    """Logs voice turn timing for the barge-in test; never changes an event."""
+    """Logs voice turn timing (latency, barge-in); never changes an event."""
 
     def __init__(self, emit=print) -> None:
         super().__init__(name="voice_trace")
@@ -107,8 +65,8 @@ class VoiceTracePlugin(BasePlugin):
         if event.input_transcription and event.input_transcription.text:
             heard = self._heard.get(session, "") + event.input_transcription.text
             finished = bool(event.input_transcription.finished)
-            self._log(session, "heard", t, label=label_heard(heard), finished=finished,
-                      script=script_of(heard), words=len(heard.split()))
+            self._log(session, "heard", t, finished=finished, script=script_of(heard),
+                      words=len(heard.split()))
             self._heard[session] = "" if finished else heard
 
         if event.output_transcription and event.output_transcription.text:
@@ -129,5 +87,5 @@ class VoiceTracePlugin(BasePlugin):
             said = self._said.pop(session, "")
             if said or self._speaking.get(session):
                 self._log(session, "turn_end", t, interrupted=bool(event.interrupted),
-                          mentions_room=mentions_room(said), words=len(said.split()))
+                          words=len(said.split()))
             self._speaking[session] = False
