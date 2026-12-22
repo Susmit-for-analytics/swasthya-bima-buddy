@@ -112,6 +112,7 @@ database and appear on the Claims Desk.
    │         prepare/intimate_claim, prepare/save_preauth_draft ─> Cloud SQL (PostgreSQL)
    │         prepare/send_checklist_email ──────────────────────> Gmail API
    │         request_human_callback ────────────────────────────> Cloud SQL handoffs
+   │         check_case_status ── A2A, this session ID only ──> claims_desk case_status (read-only)
    │  guards: spoken-"haan" gate on every write · hand-off triggers · Model Armor on tool results
    v
  Cloud SQL: claims · preauth_drafts · handoffs                  BigQuery: anonymised conversations
@@ -122,6 +123,9 @@ database and appear on the Claims Desk.
    │         policy_expert (same agent), estimator · Model Armor on prompt, reply and tool results
    v
  Gemini Enterprise app: hospital desk and insurer staff
+
+ The same desk container also runs on Cloud Run (bima-desk-a2a, private) for A2A:
+ /a2a/case_status answers the voice agent (no model, no staff tools); /a2a/app is the supervisor.
 ```
 
 ### How each model is used
@@ -166,15 +170,16 @@ defined terms stay in English; the explanation is in the caller's language.
 | **Google ADK 2.16** (Python) | `LlmAgent`s, `AgentTool`, callbacks (spoken-yes gate, hand-off triggers, chat upload), plugins (voice trace, Model Armor), `adk web` as the customer UI |
 | **Gemini Enterprise Agent Platform** | all four models; **Agent Runtime** hosts the Claims Desk |
 | **Gemini Enterprise app** | the Claims Desk registered for staff (ADK mode): queue, pre-auth cards, insights |
+| **A2A protocol** | the voice agent asks the Claims Desk what happened with the family's requests (callback picked up by which officer, pre-auth decision and note): one `message/send` to a read-only `case_status` agent that gets only the conversation's session ID, never the staff tools |
 | **Agent Search** (Vertex AI Search) | the policy wording data store behind the Policy Expert |
 | **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup; every voice conversation saved with ADK's `DatabaseSessionService` (survives restarts, joined to the claim it led to; photos not kept, idle ones deleted after 30 days) |
 | **BigQuery** + Conversational Analytics | anonymised conversation history for the Insights agent: read-only `BigQueryToolset`, `AI.FORECAST` (TimesFM) and `ML.DETECT_ANOMALIES`, 1 GB query cap |
 | **Gmail API** | the document checklist, from Buddy's own Gmail account (send-only scope) |
 | **Model Armor** | one template screens tool results on voice, and prompts, replies and tool results on the desk (prompt injection, jailbreak, harmful content, malicious URLs) |
 | **Secret Manager** | the database password and the Gmail token, read by code at run time (never env vars or files) |
-| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging |
+| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging; the desk's A2A copy `bima-desk-a2a`, private (only the voice app's service account may call it) |
 | **Docker**, **Artifact Registry**, **Cloud Build** | the container image |
-| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy Cloud Run and the Agent Runtime desk, no stored keys |
+| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy the voice app and the desk's A2A copy to Cloud Run and the desk to Agent Runtime, no stored keys |
 | **Cloud Logging** / **Cloud Trace** | the voice trace (turn timing, no words) behind the barge-in and latency numbers; request traces |
 
 ---
@@ -246,7 +251,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **168 unit tests** (no model calls) run on every push before deploying.
+- **175 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -337,7 +342,7 @@ left, with Gemini Live's voice activity signals.
 <img src="docs/screenshots/10_voice_agent_hindi.png" width="900" alt="Voice agent">
 
 A Bengali call: Buddy saves the cashless pre-auth draft (PA-2011) and reads
-the number back digit by digit, checks its status with `preauth_status` when
+the number back digit by digit, checks its status with the desk when
 asked, and books a callback from a claims officer, all in Bengali:
 
 <img src="docs/screenshots/13_voice_agent_bengali.png" width="900" alt="Voice agent, Bengali call">
@@ -374,7 +379,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 168 tests, no model calls
+pytest tests -q                                       # 175 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
@@ -404,8 +409,8 @@ Runtime setup is in [DEVELOPER_SETUP.md](DEVELOPER_SETUP.md), step by step.
 
 **Next.**
 - RAG Engine for PDFs the family uploads (their own policy schedule).
-- The voice agent calling the Claims Desk over A2A, and A2UI cards in
-  Gemini Enterprise.
+- A2UI cards in Gemini Enterprise (pre-auth card with Approve / Return
+  buttons), with the desk registered over A2A.
 - SMS for the checklist, ADK evaluation sets in Hindi, Bengali and English
   with Gemini 4 Carbon as the judge, and tuned voice detection for louder
   wards.

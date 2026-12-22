@@ -412,6 +412,38 @@ async def set_preauth_status(draft_id: int, status: str, reviewed_by: str, note:
         await conn.close()
 
 
+async def case_for_session(session_id: str) -> dict:
+    """Everything one conversation led to: its claims, callback tickets and pre-auth drafts.
+
+    Read-only; used by the Claims Desk's case_status agent (claims_desk/case_status.py),
+    which the voice agent asks over A2A. No phone numbers or summaries.
+    """
+    conn = await connect()
+    try:
+        claims = await conn.fetch(
+            "SELECT id, hospital, admission_date, status, created_at FROM claims "
+            "WHERE session_id = $1 ORDER BY id",
+            session_id,
+        )
+        handoffs = await conn.fetch(
+            "SELECT id, reason, priority, status, assigned_to, updated_at FROM handoffs "
+            "WHERE session_id = $1 ORDER BY id",
+            session_id,
+        )
+        preauths = await conn.fetch(
+            "SELECT id, hospital, status, reviewed_by, review_note, updated_at FROM preauth_drafts "
+            "WHERE session_id = $1 ORDER BY id",
+            session_id,
+        )
+    finally:
+        await conn.close()
+    return {
+        "claims": [dict(r) | {"claim_ref": claim_ref(r["id"])} for r in claims],
+        "handoffs": [dict(r) | {"ticket": handoff_ref(r["id"])} for r in handoffs],
+        "preauths": [dict(r) | {"preauth_ref": preauth_ref(r["id"])} for r in preauths],
+    }
+
+
 async def close() -> None:
     """Closes the connectors (for scripts; the server keeps them open)."""
     for connector in _connectors.values():

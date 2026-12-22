@@ -1,15 +1,24 @@
 """The Claims Desk server on Agent Runtime (from the agents-cli ADK template).
 
-One FastAPI app with three surfaces, all for the same Claims Desk agent:
+One FastAPI app with these surfaces:
   - the ADK routes (/run_sse, /apps/...) and the adk web UI;
-  - A2A under /a2a/app (JSON-RPC and the agent card), so other agents can
-    call the desk over the A2A protocol;
+  - A2A under /a2a/app (JSON-RPC and the agent card): the Claims Desk
+    supervisor, for staff and for Gemini Enterprise's A2A registration;
+  - A2A under /a2a/case_status: a read-only agent with no model that the
+    family's voice agent asks for its own case (claims_desk/case_status.py);
+    it never reaches the supervisor's staff tools;
   - the reasoning_engine routes (/api/reasoning_engine, ...), which the
-    Console playground and Gemini Enterprise call.
-Agent Runtime builds the container (../Dockerfile) and exposes these under
-https://{location}-aiplatform.googleapis.com/reasoningEngines/v1/{resource}/api/...
+    Console playground and Gemini Enterprise (ADK registration) call.
 
-Run locally from desk_runtime/ (after scripts/deploy_desk.py --stage-only):
+The same container runs in two places:
+  - Agent Runtime (scripts/deploy_desk.py): Gemini Enterprise, ADK mode;
+    sessions in Agent Runtime's managed Sessions;
+  - Cloud Run, service bima-desk-a2a (scripts/deploy_desk_a2a.sh): A2A for
+    the voice agent and for Gemini Enterprise's A2A registration (A2UI cards);
+    sessions in Cloud SQL (SESSION_SERVICE_URI=cloudsql://), APP_URL = its URL.
+
+Run locally from desk_runtime/ (after `python scripts/deploy_desk.py --dry-run`,
+which copies bima_buddy/ and claims_desk/ in here):
     uvicorn app.fast_api_app:app --port 8000
 """
 
@@ -20,7 +29,9 @@ from collections.abc import AsyncIterator
 from a2a.server.tasks import InMemoryTaskStore
 from fastapi import FastAPI
 from google.adk.cli.fast_api import get_fast_api_app
+from google.adk.apps import App
 from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
 
 from app.app_utils import services
 from app.app_utils.a2a import attach_a2a_routes
@@ -50,6 +61,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         runner=runner,
         task_store=InMemoryTaskStore(),
         rpc_path=f"/a2a/{adk_app.name}",
+    )
+
+    # The family's voice agent asks this one (read-only, no model). Its runs
+    # need no history, so they are not saved.
+    from claims_desk.case_status import case_status_agent
+
+    await attach_a2a_routes(
+        app,
+        agent=case_status_agent,
+        runner=Runner(
+            app=App(name="case_status", root_agent=case_status_agent),
+            session_service=InMemorySessionService(),
+            auto_create_session=True,
+        ),
+        task_store=InMemoryTaskStore(),
+        rpc_path="/a2a/case_status",
     )
     yield
 

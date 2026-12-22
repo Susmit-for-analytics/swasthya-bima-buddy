@@ -42,6 +42,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 20. [Deploy commands: gcloud, agents-cli, adk deploy](#deploy-commands-gcloud-agents-cli-adk-deploy)
 21. [Answer cache: a policy question is searched once (pgvector)](#answer-cache-a-policy-question-is-searched-once-pgvector)
 22. [Conversations saved in Cloud SQL (ADK sessions)](#conversations-saved-in-cloud-sql-adk-sessions)
+23. [The voice agent asks the Claims Desk over A2A (step 4a)](#the-voice-agent-asks-the-claims-desk-over-a2a-step-4a)
 
 ## Files
 
@@ -1364,7 +1365,7 @@ Claims Desk (Gemini Enterprise)  preauth_drafts -> a card per draft + "check bef
           v
 review_preauth  draft -> submitted | returned   (only once; every other move refused)
           v
-family: "pre-auth ka kya hua?"  ->  preauth_status  ->  "submitted to the TPA" / the desk's note
+family: "pre-auth ka kya hua?"  ->  preauth_status (since 22 Dec: check_case_status, over A2A)  ->  "submitted to the TPA" / the desk's note
 ```
 
 | Step | What | Status |
@@ -1415,7 +1416,8 @@ draft -> returned    (desk returned it to the family, with a note)
     the model). It uses the sum insured from the e-card, plus the room-rent
     limit and co-pay if the Policy Expert gave them.
   - `save_preauth_draft(caller_confirmation)` saves exactly what was read
-    back. `preauth_status()` tells the family what the desk did.
+    back. `preauth_status()` tells the family what the desk did (replaced
+    on 22 Dec by `check_case_status`, which asks the desk over A2A).
 - `callbacks.require_spoken_yes` now covers each write tool listed in
   `WRITE_TOOLS` (tool → its pending state, its prepare tool, its question).
   The claim and the pre-auth pass the same checks.
@@ -3473,6 +3475,37 @@ instance's memory. Cloud SQL was chosen in the deck for everything
 long-term, and every claim, hand-off and pre-auth already stores the
 `session_id`, so a saved conversation can be joined to what it led to.
 
+### Steps
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Decide: `DatabaseSessionService` on Cloud SQL for voice; desk stays on Agent Runtime Sessions; no BigQuery; no separate checkpoint; no `ResumabilityConfig` | done |
+| 2 | Read ADK 2.16's source: `DatabaseSessionService(db_engine=...)`, the service registry (custom URI schemes), the stale-session check in `append_event`, the dev UI's session list | done |
+| 3 | Reproduce the risk offline: upload during a call -> `StaleSessionError` (SQLite) | done |
+| 4 | `bima_buddy/sessions.py`: engine on the Cloud SQL Connector, `CloudSqlSessionService` (reload and save again), `cloudsql://` scheme | done |
+| 5 | `main.py`: register the scheme, hide the session list; `deploy.sh`: `SESSION_DB_URL=cloudsql://`; `requirements*.txt` | done |
+| 6 | Run the service on the real Cloud SQL (tables, stale case, save time) | done |
+| 7 | Run `main.py` locally on Cloud SQL: upload a card, restart the server, read the session back | done |
+| 8 | Found in step 7: the card photo was saved in `events` -> save attachments as a note | done |
+| 9 | `scripts/show_sessions.py` (list, show, purge); `tests/test_sessions.py` (6 tests, SQLite) | done |
+| 10 | Push (run #27), then the 6 tests on Cloud Run | done |
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `bima_buddy/sessions.py` (new) | `make_engine()`: SQLAlchemy `create_async_engine("postgresql+asyncpg://", async_creator=db.connect, pool_size=5, max_overflow=5, pool_pre_ping=True, pool_recycle=1800)`. `CloudSqlSessionService(DatabaseSessionService)`: `append_event` saves `without_files(event)`; on `StaleSessionError` it reloads the session with `GetSessionConfig(num_recent_events=0)` (state and revision, no events), copies `state`, `last_update_time` and the revision marker, logs `reloaded_after_upload` and saves again; a save of 300 ms or more logs `slow_save`. `without_files()`: each `inline_data` part becomes `[<mime> attached; not kept]` on a copy of the event. `register()`: `get_service_registry().register_session_service("cloudsql", ...)` |
+| `main.py` | `sessions.register()` before `get_fast_api_app(session_service_uri=SESSION_DB_URL)`; `HideSessionList` ASGI middleware: `GET /apps/<app>/users/<user>/sessions` -> `[]`, every other request goes to ADK |
+| `deploy.sh` | `--set-env-vars ...,SESSION_DB_URL=cloudsql://`; `--session-affinity` kept, now for the e-card photo (artifacts are still in memory) |
+| `requirements.txt` | `sqlalchemy[asyncio]>=2,<3` (ADK's `db` extra, without Spanner) |
+| `requirements-dev.txt` | `aiosqlite` (tests run the session service on SQLite) |
+| `scripts/show_sessions.py` (new) | `list` (joins `sessions` to `claims`, `handoffs`, `preauth_drafts` by session ID), `show ID` (event by event: transcripts, text, tool calls, attachments, state keys), `purge --days N` (ADK's `delete_session`) |
+| `tests/test_sessions.py` (new) | plain service raises `StaleSessionError`; ours saves both events in order and the call sees the upload's state; a conversation and `user:` state survive a new service object; photo saved as a note (the message itself untouched); `cloudsql://` registered; session list hidden, single session and create still reach ADK |
+| `README.md` | Cloud SQL row in the stack table; 168 tests |
+
+Not changed: the agents, tools, prompts and the desk. Local `adk web` keeps
+`memory://` (`adk web --no-reload --session_service_uri memory://`).
+
 ### Decisions (with the reasons)
 
 **Which session service? `DatabaseSessionService`, for the voice app.**
@@ -3632,3 +3665,190 @@ gcloud logging read "resource.type=cloud_run_revision AND resource.labels.servic
 ```
 
 6. Compare reply latency with earlier calls: `python scripts/call_turns.py` (any session).
+
+**Result (22 Dec, run #27, revision bima-buddy-00028).** Checked first: the
+page answers 200, the service has `SESSION_DB_URL=cloudsql://`, and the
+public session list answers `[]`.
+
+| Test | Result |
+|---|---|
+| 1. Saved | conversation `a95b6d0d`: 13 events. The photo was saved as `[image/png attached; not kept]`, then the card reply, the caller's Hindi in Devanagari, `[calls policy_expert]` and the answer with the clause |
+| 2. Reload + new call in the same session | history back after F5. In a new call 5 min later, "मैंने पहले क्या पूछा था?" got "आपने पूछा था कि इस पॉलिसी के तहत रूम रेंट की लिमिट क्या है।": **the live model gets the saved history when a call reconnects** |
+| 3. Card attached during a call | conversation `f230cc18`: the call went on. The log shows `{"session_db": "reloaded_after_upload"}` at 17:11:01, the same second as `read_ecard`; Buddy then gave the sum insured (5 lakh) |
+| 4. Claim linked to its conversation | `show_sessions.py list`: `f230cc18 … 38 events  led to: CLM-1009` ("kal" read as 21 Dec) |
+| 5. Sessions panel | empty for every visitor |
+| 6. Speed | **no `slow_save` line**: every save took under 300 ms next to the database (3.3 s from India). `call_turns.py --session f230cc18`: reply without a tool 0.03 s, `prepare_claim` 0.9 s, `intimate_claim` 0.9 s, `read_ecard` 6.7 s, the same as before the database |
+
+`tool_errors_in_a_row` in the state is not an error: it is set back to 0
+after each tool that succeeds.
+
+---
+
+## The voice agent asks the Claims Desk over A2A (step 4a)
+
+**What.** When the family asks "did anyone pick up my callback?" or "what
+happened to our pre-auth?", Buddy asks the Claims Desk over the **A2A
+protocol** and tells them, in their language: the ticket number, whether a
+claims officer picked it up and the officer's name, the desk's decision on
+the pre-auth and its note for the family.
+
+**Why.**
+- The desk owns those decisions (an officer assigns a ticket or approves a
+  pre-auth in Gemini Enterprise). Until now the voice agent read the
+  pre-auth table itself (`preauth_status`) and knew nothing about callbacks.
+- **ADK and A2A are not alternatives.** ADK builds the agents. `AgentTool`
+  only works when both agents run in the same process (the voice agent and
+  the Policy Expert). The voice app (Cloud Run) and the desk (another
+  service) are two deployments, and **A2A is how two deployed agents talk**:
+  a JSON-RPC call plus an agent card that says what the agent can do. ADK
+  has A2A built in (`to_a2a`, `RemoteA2aAgent`), and the agents-cli template
+  already serves the desk over A2A at `/a2a/app`. That is why its deploy
+  wrote an agent card to Agent Registry.
+- Step 4b needs A2A too: Gemini Enterprise renders **A2UI cards** (buttons)
+  only for agents registered over A2A, not in ADK mode.
+
+### Decisions
+
+**A read-only `case_status` agent, not the desk supervisor.** The desk's
+card at `/a2a/app` lists 9 skills, including `update_handoff` and
+`review_preauth` (staff actions). A family's words must never reach them, so
+the voice agent calls a second A2A agent on the same server:
+- **No model and no tools:** it reads three tables and returns JSON
+  (`claims_desk/case_status.py`). Nothing to prompt-inject.
+- **Input is only the session ID,** filled in by the tool's code from
+  `tool_context.session.id`, never by the model, so a caller cannot ask about
+  another family's case. Anything that is not a UUID is refused before the
+  database.
+- **What goes back:** the claim, ticket and pre-auth numbers; a plain meaning
+  for each status; the officer's name only once a ticket is picked up; the
+  desk's note only when a pre-auth was returned (that note is written for the
+  family). No phone numbers, no summaries.
+
+**The desk's A2A runs on Cloud Run (`bima-desk-a2a`), the same container as
+on Agent Runtime.**
+- Calling A2A on Agent Runtime needs OAuth and Agent Identity, and its
+  Gemini Enterprise A2A registration needs the same. On a private Cloud Run
+  service the voice app only needs a Google ID token and `roles/run.invoker`.
+- It is the same `desk_runtime/` image: Agent Runtime keeps serving Gemini
+  Enterprise in ADK mode (unchanged); the Cloud Run copy serves A2A (the
+  voice agent now, Gemini Enterprise's A2A registration with A2UI in 4b).
+- On Cloud Run the desk's conversations go to Cloud SQL
+  (`SESSION_SERVICE_URI=cloudsql://`, the step 3 service). Agent Runtime
+  keeps its managed Sessions.
+
+### Steps
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Read the live desk card: `https://us-central1-aiplatform.googleapis.com/reasoningEngines/v1/projects/PROJECT_NUMBER/locations/us-central1/reasoningEngines/ENGINE_ID/api/a2a/app/.well-known/agent-card.json` -> 200, 9 skills incl. staff tools | done |
+| 2 | Decide: read-only case status for the voice agent; desk A2A on Cloud Run (also the A2UI host for 4b) | done |
+| 3 | `db.case_for_session()`: one session's claims, tickets, pre-auths (read-only) | done |
+| 4 | `claims_desk/case_status.py`: `CaseStatusAgent` (custom `BaseAgent`, no model) | done |
+| 5 | `desk_runtime/app/fast_api_app.py`: serve it at `/a2a/case_status` next to `/a2a/app`; `services.py`: `cloudsql://` scheme | done |
+| 6 | `bima_buddy/tools/case_status.py`: `check_case_status` (A2A `message/send`, ID token); replaces `preauth_status` in the agent and prompt | done |
+| 7 | `scripts/deploy_desk_a2a.sh`; `deploy.sh` passes `DESK_A2A_URL`; workflow job `deploy-desk-a2a` | done |
+| 8 | Tests (8 new); run the desk locally on the real Cloud SQL and call it over A2A | done |
+| 9 | First deploy of `bima-desk-a2a`, `run.invoker` for `bima-buddy-sa`, push, voice test | to do (user) |
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `bima_buddy/db.py` | `case_for_session(session_id)`: `SELECT`s from `claims`, `handoffs`, `preauth_drafts` for one session, with the readable numbers (`CLM-`, `HO-`, `PA-`) |
+| `claims_desk/case_status.py` (new) | `case_summary()` (rows -> what the family may hear; meanings in `CALLBACK_FOR_FAMILY`, `PREAUTH_FOR_FAMILY`, `CLAIM_FOR_FAMILY`), `case_status_for()` (UUID check, then the database), `CaseStatusAgent` (yields one event with the JSON) |
+| `desk_runtime/app/fast_api_app.py` | a second `attach_a2a_routes(...)` for `case_status_agent` at `/a2a/case_status`, with its own `Runner` and in-memory sessions (no history needed); docstring: one container, two places |
+| `desk_runtime/app/app_utils/services.py` | registers the `cloudsql://` session scheme (`bima_buddy/sessions.py`) |
+| `desk_runtime/requirements.txt` | `sqlalchemy[asyncio]>=2,<3` |
+| `bima_buddy/tools/case_status.py` (new) | `check_case_status(tool_context)`: posts `message/send` with the session ID to `DESK_A2A_URL/a2a/case_status`, 20 s timeout; ID token from the metadata server (Cloud Run) or `gcloud auth print-identity-token` (local); none for `localhost`; `desk_answer()` finds the JSON in the A2A task |
+| `bima_buddy/config.py` | `desk_a2a_url` from `DESK_A2A_URL` |
+| `bima_buddy/agent.py`, `tools/__init__.py` | `check_case_status` instead of `preauth_status` |
+| `bima_buddy/prompts.py` | pre-auth follow-up and "did anyone pick up my callback?" call `check_case_status`; if the desk cannot be reached, say so and that the officer will still call |
+| `bima_buddy/tools/preauth.py`, `tests/test_preauth.py` | `preauth_status` and its test removed (now via the desk) |
+| `tests/test_case_status.py` (new) | meanings and who is shown; only a UUID reaches the database; the agent answers JSON (`InMemoryRunner`); the request carries only the session ID; `desk_answer` reads an A2A task; the tool calls the desk with its own session (`httpx.MockTransport`); no address -> error; agent has the new tool |
+| `scripts/deploy_desk_a2a.sh` (new) | copies the packages into `desk_runtime/`, `gcloud run deploy bima-desk-a2a --source desk_runtime` (private, 1 CPU, 2 GiB, max 3), env: Agent Platform, `DB_INSTANCE` by project ID, `SESSION_SERVICE_URI=cloudsql://`, `APP_URL` (its own URL, for the card; set after the first deploy) |
+| `deploy.sh` | reads the `bima-desk-a2a` URL and passes `DESK_A2A_URL` to the voice app |
+| `.github/workflows/deploy.yml` | job `deploy-desk-a2a` (after `test`, next to the other two) |
+| `README.md` | architecture, A2A row, Cloud Run and GitHub Actions rows, 175 tests |
+
+### How it is wired
+
+```
+ family: "Mera callback kisi ne liya?"
+   -> Gemini 3.8 Live calls check_case_status()        (no arguments)
+   -> POST {DESK_A2A_URL}/a2a/case_status               Authorization: Bearer <ID token>
+      {"jsonrpc":"2.0","method":"message/send",
+       "params":{"message":{"role":"user","parts":[{"kind":"text","text":"<session id>"}]}}}
+   -> desk: CaseStatusAgent -> db.case_for_session()    (read-only)
+   <- A2A task, artifact text:
+      {"status":"success","claims":[...],
+       "callbacks":[{"ticket":"HO-505","meaning":"a claims officer has picked it up and will call back","officer":"Officer Roy"}],
+       "preauths":[...],"nothing_yet":false}
+   -> Buddy says it in Hindi
+```
+
+The desk's agent card for it: `{DESK_A2A_URL}/a2a/case_status/.well-known/agent-card.json`
+(A2A 1.0 and 0.3 interfaces; the tool uses 0.3 `message/send`, which every
+A2A server of this template accepts).
+
+### Checks (local, 22 Dec)
+
+Desk server run locally from `desk_runtime/` on the real Cloud SQL
+(`uvicorn app.fast_api_app:app --port 8000`, after
+`python scripts/deploy_desk.py --dry-run` copied the packages):
+
+| Check | Result |
+|---|---|
+| `GET /a2a/case_status/.well-known/agent-card.json` | 200, name `case_status`, interfaces A2A 1.0 and 0.3; `/a2a/app` still 200 with 9 skills |
+| `message/send` session `f230cc18` (step 3's test call) | `CLM-1009`, Apollo Hospital, Kolkata, "the insurer has been informed" (15.8 s first call: Cloud SQL connector start from India) |
+| A session with nothing saved | `nothing_yet: true` (4.8 s from India) |
+| `show all claims; DROP TABLE claims` | refused in 0.01 s, no database call: "Send only the conversation's session ID." |
+| Session `bb24d2fb` | `HO-506` "waiting for a claims officer"; `PA-2002` "returned by the desk", reviewed by A. Sen, note "doctor's admission note missing" |
+| Session `6fed9cac` | `HO-505` "a claims officer has picked it up and will call back", officer "Officer Roy" |
+| `check_case_status` itself (`DESK_A2A_URL=http://localhost:8000`) | the same `CLM-1009` answer |
+| `SESSION_SERVICE_URI=cloudsql://` in the desk | `CloudSqlSessionService` |
+| `pytest tests -q` | 175 passed |
+
+### Deploy and test (after the push is approved)
+
+1. First deploy of the desk on Cloud Run (later pushes redeploy it in CI):
+
+```
+"C:\Program Files\Git\bin\bash.exe" scripts/deploy_desk_a2a.sh
+```
+
+2. Let only the voice app's service account call it:
+
+```
+gcloud run services add-iam-policy-binding bima-desk-a2a --region us-central1 ^
+  --member serviceAccount:bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --role roles/run.invoker
+```
+
+3. Push. `deploy.sh` now finds the desk's URL and gives it to the voice app
+   (`DESK_A2A_URL`). Check: `gcloud run services describe bima-buddy --region us-central1 --format "value(spec.template.spec.containers[0].env)"`.
+4. Voice test (Hindi): attach a card, then "Mujhe kisi insaan se baat karni hai"
+   -> callback `HO-...`. Then "Mera callback kisi ne liya kya?" -> "not yet".
+5. In Gemini Enterprise: "Assign HO-... to Officer Roy". Ask Buddy again
+   (Bengali): "Amar callback ki keu niyechhen?" -> "Officer Roy has picked it
+   up and will call back", in Bengali.
+6. Logs: `gcloud logging read "resource.labels.service_name=bima-desk-a2a" --limit 20`.
+
+**Result:** to fill in after the deploy.
+
+### Next: step 4b (A2UI cards in Gemini Enterprise)
+
+What the Gemini Enterprise docs say (checked 22 Dec):
+- A2UI renders only for agents **registered over A2A** ("Custom agent via
+  A2A": paste the agent card JSON, or REST `agents.create` with
+  `a2aAgentDefinition.jsonAgentCard`). Versions v0.9 and v0.8 are supported.
+- The card declares the extension in `capabilities.extensions`:
+  `{"uri": "https://a2ui.org/a2a-extension/a2ui/v0.9", "required": false,
+  "params": {"supportedCatalogIds": ["https://www.gstatic.com/vertexaisearch/a2ui/v0_9/gemini_enterprise_composite_catalog.json"]}}`.
+- A2UI messages travel as A2A data parts with MIME type
+  `application/json+a2ui`; a button click comes back as structured JSON on
+  the next turn.
+- Cloud Run auth: `roles/run.invoker` for
+  `service-PROJECT_NUMBER@gcp-sa-discoveryengine.iam.gserviceaccount.com`.
+
+Plan: the cards are built **in code from the database rows** (pre-auth card
+with Approve / Return, callback queue), not written by the model; the button
+action goes to the same `review_preauth` / `update_handoff` code as today.

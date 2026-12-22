@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from bima_buddy import callbacks
 from bima_buddy.tools import preauth
 from bima_buddy.tools.claims import today_in_india
-from bima_buddy.tools.preauth import prepare_preauth, preauth_status, save_preauth_draft
+from bima_buddy.tools.preauth import prepare_preauth, save_preauth_draft
 from claims_desk import tools as desk
 
 CARD = {
@@ -133,7 +133,7 @@ def test_guard_lets_a_clear_yes_through():
                                         {"caller_confirmation": "हाँ, भेज दीजिए"}, _prepared_ctx()) is None
 
 
-# --- save_preauth_draft and preauth_status -----------------------------------------
+# --- save_preauth_draft -----------------------------------------------------------
 
 
 def test_save_keeps_exactly_what_was_read_back_and_retries_get_the_same_key(monkeypatch):
@@ -184,23 +184,6 @@ def test_database_down_keeps_the_draft_and_points_to_the_desk(monkeypatch):
     assert ctx.state["pending_preauth"]  # kept, so it can be tried again
 
 
-def test_family_hears_the_desk_decision(monkeypatch):
-    async def fake_latest(limit=20, status=None, refs=None):
-        assert refs == ["PA-2001"]
-        return [{"draft": "PA-2001", "status": "returned", "reviewed_by": "Officer A. Sen",
-                 "review_note": "doctor's admission note missing"}]
-
-    monkeypatch.setattr(preauth.db, "latest_preauths", fake_latest)
-    ctx = _Ctx()
-    ctx.state["preauths"] = ["PA-2001"]
-    result = asyncio.run(preauth_status(ctx))
-    assert result["drafts"][0]["note"] == "doctor's admission note missing"
-    assert asyncio.run(preauth_status(_Ctx()))["status"] == "error"  # nothing saved on this call
-
-
-# --- the desk --------------------------------------------------------------------------
-
-
 def test_desk_sees_a_card_ready_to_check(monkeypatch):
     async def fake_latest(limit=20, status=None, refs=None):
         assert status == "draft"
@@ -248,5 +231,5 @@ def test_both_agents_have_the_pre_auth_tools():
     def names(agent):
         return {getattr(t, "__name__", getattr(t, "name", None)) for t in agent.tools}
 
-    assert {"prepare_preauth", "save_preauth_draft", "preauth_status"} <= names(voice)
+    assert {"prepare_preauth", "save_preauth_draft", "check_case_status"} <= names(voice)
     assert {"preauth_drafts", "review_preauth"} <= names(desk_agent)

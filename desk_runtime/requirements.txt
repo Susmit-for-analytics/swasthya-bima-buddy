@@ -10,6 +10,7 @@ python-dotenv>=1.0.0
 certifi
 pillow>=11.0.0
 cloud-sql-python-connector[asyncpg]>=1.18
+sqlalchemy[asyncio]>=2,<3  # conversations in Cloud SQL on Cloud Run (bima_buddy/sessions.py)
 google-cloud-bigquery>=3.30
 google-cloud-modelarmor>=0.7,<1
 

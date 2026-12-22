@@ -18,7 +18,8 @@ Tools:
     intimate_claim           saves the claim in Cloud SQL (tools/claims.py)
     prepare_preauth          fills the cashless pre-auth request, returns the read-back
     save_preauth_draft       saves it for the hospital insurance desk (tools/preauth.py)
-    preauth_status           what the desk did with it (submitted / returned)
+    check_case_status        asks the Claims Desk over A2A what happened with this
+                             conversation's callback, pre-auth and claim (tools/case_status.py)
     prepare_checklist_email  builds the document checklist email, returns the address to read back
     send_checklist_email     sends it from Buddy's Gmail (tools/checklist.py, gmail.py)
     request_human_callback   books a callback from a claims officer (tools/handoff.py)
@@ -50,10 +51,10 @@ from .models import live_model
 from .policy_expert import policy_expert
 from .prompts import VOICE_INSTRUCTION
 from .tools import (
+    check_case_status,
     confirm_ecard_field,
     estimate_out_of_pocket,
     intimate_claim,
-    preauth_status,
     prepare_checklist_email,
     prepare_claim,
     prepare_preauth,
@@ -89,7 +90,7 @@ root_agent = LlmAgent(
         intimate_claim,
         prepare_preauth,
         save_preauth_draft,
-        preauth_status,
+        check_case_status,
         prepare_checklist_email,
         send_checklist_email,
         request_human_callback,

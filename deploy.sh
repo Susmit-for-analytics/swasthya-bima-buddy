@@ -21,6 +21,11 @@ REGION="us-central1"
 SERVICE="bima-buddy"
 RUNTIME_SA="bima-buddy-sa@${PROJECT}.iam.gserviceaccount.com"
 
+# The Claims Desk on Cloud Run (scripts/deploy_desk_a2a.sh), which the voice
+# agent asks over A2A for a family's case. Empty until that service exists.
+DESK_A2A_URL="$(gcloud run services describe bima-desk-a2a --project "${PROJECT}" \
+  --region "${REGION}" --format 'value(status.url)' 2>/dev/null || true)"
+
 echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 
 # --source .                  build from this folder with our Dockerfile
@@ -35,7 +40,8 @@ echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 # --concurrency 20            at most 20 calls per instance (default 80)
 # --max-instances 5           cap the cost
 # --set-env-vars              project for Cloud Trace; turn tracing on;
-#                             save conversations in Cloud SQL (bima_buddy/sessions.py)
+#                             save conversations in Cloud SQL (bima_buddy/sessions.py);
+#                             the desk's A2A address (bima_buddy/tools/case_status.py)
 # --quiet                     never stop to ask a question (needed in CI)
 gcloud run deploy "${SERVICE}" \
   --source . \
@@ -48,5 +54,5 @@ gcloud run deploy "${SERVICE}" \
   --cpu 2 \
   --concurrency 20 \
   --max-instances 5 \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true,SESSION_DB_URL=cloudsql://" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true,SESSION_DB_URL=cloudsql://,DESK_A2A_URL=${DESK_A2A_URL}" \
   --quiet

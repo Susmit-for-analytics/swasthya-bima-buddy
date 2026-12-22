@@ -72,6 +72,9 @@ class Settings:
     cache_wait_seconds: float
     cache_days: int
     wording_version: str
+    # The Claims Desk on Cloud Run (bima-desk-a2a), asked over A2A for a
+    # family's case status (tools/case_status.py). deploy.sh sets it.
+    desk_a2a_url: str | None
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -133,6 +136,7 @@ def get_settings() -> Settings:
         cache_wait_seconds=float(os.getenv("CACHE_WAIT_SECONDS", "5")),
         cache_days=int(os.getenv("CACHE_DAYS", "30")),
         wording_version=os.getenv("WORDING_VERSION", "2026-12-05"),
+        desk_a2a_url=os.getenv("DESK_A2A_URL") or None,
     )
 
 

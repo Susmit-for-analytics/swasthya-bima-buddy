@@ -6,7 +6,7 @@ are admitted, the planned treatment, room, expected stay and the hospital's
 cost estimate. Families wait hours at the desk while this is put together.
 Buddy collects it on the call, so the desk only has to check it.
 
-Three tools, the same pattern as the claim:
+Two tools, the same pattern as the claim:
 
   1. prepare_preauth(...)
      Takes the policy from the e-card (session state), checks the details,
@@ -16,9 +16,10 @@ Three tools, the same pattern as the claim:
      Saves exactly what was read back to Cloud SQL as a draft (PA-2001 ...).
      Guarded by require_spoken_yes (callbacks.py): a read-back, a pause and
      a clear yes in the caller's language first.
-  3. preauth_status()
-     Tells the family what the desk did with their draft: still with the
-     desk, submitted to the TPA, or returned (and why).
+
+What the desk did with the draft (still with the desk, submitted to the TPA,
+or returned and why) the family hears from the desk itself:
+check_case_status (tools/case_status.py) asks it over A2A.
 
 Nothing goes to the insurer from here: desk staff review the draft in the
 Gemini Enterprise app (claims_desk) and submit it or return it.
@@ -36,13 +37,6 @@ from .ecard import parse_date
 from .estimator import estimate_out_of_pocket
 
 # What the family hears for each status the desk can set.
-STATUS_FOR_FAMILY = {
-    "draft": "with the hospital insurance desk for checking",
-    "submitted": "submitted to the TPA / insurer; they will reply to the hospital",
-    "returned": "returned by the desk; see the note",
-}
-
-
 def rupees(amount) -> str | None:
     """1234567 -> '₹12,34,567' (Indian grouping, as families and desks say it)."""
     if amount is None:
@@ -309,35 +303,4 @@ async def save_preauth_draft(caller_confirmation: str, tool_context: ToolContext
             "Tell the caller the number slowly, that the hospital insurance desk will check it "
             "and send it to the TPA, and that the insurer decides; never promise approval."
         ),
-    }
-
-
-async def preauth_status(tool_context: ToolContext) -> dict:
-    """Tells what the hospital insurance desk did with this family's pre-auth drafts.
-
-    Call this when the family asks what happened to the cashless request.
-
-    Returns:
-        {"status": "success", "drafts": [{preauth_ref, status, meaning,
-        reviewed_by, note}, ...]} or {"status": "error", "error_message": str}.
-    """
-    refs = list(tool_context.state.get("preauths") or [])
-    if not refs:
-        return {"status": "error", "error_message": "No pre-auth draft was saved on this call yet."}
-    try:
-        rows = await db.latest_preauths(limit=len(refs), refs=refs)
-    except Exception as exc:
-        return {"status": "error", "error_message": f"Could not read the pre-auth status: {exc}"}
-    return {
-        "status": "success",
-        "drafts": [
-            {
-                "preauth_ref": r["draft"],
-                "status": r["status"],
-                "meaning": STATUS_FOR_FAMILY.get(r["status"], r["status"]),
-                "reviewed_by": r["reviewed_by"],
-                "note": r["review_note"],
-            }
-            for r in rows
-        ],
     }

@@ -68,5 +68,12 @@ def get_artifact_service():
 
 
 _registry = get_service_registry()
+
+# On Cloud Run (bima-desk-a2a) SESSION_SERVICE_URI=cloudsql:// keeps the desk's
+# conversations in Cloud SQL, like the voice app (bima_buddy/sessions.py), so a
+# Gemini Enterprise conversation survives a change of instance.
+from bima_buddy import sessions as _cloudsql_sessions  # noqa: E402
+
+_cloudsql_sessions.register()
 _registry.register_session_service("shared", lambda uri, **kw: get_session_service())
 _registry.register_artifact_service("shared", lambda uri, **kw: get_artifact_service())
