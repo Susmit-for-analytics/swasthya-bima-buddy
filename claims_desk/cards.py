@@ -80,13 +80,14 @@ def preauth_card(d: dict) -> list[dict]:
     """One pre-auth draft as A2UI v0.9 messages (a new surface each time)."""
     surface = f"preauth-{d['draft']}-{uuid.uuid4().hex[:6]}"
     waiting = d["status"] == "draft"
+    shown = {k: "-" if v in (None, "") else v for k, v in d.items()}  # an empty field shows "-"
     lines = [
-        f"**Patient:** {d['patient']}  ·  **Hospital:** {d['hospital']}",
-        f"**Insurer / plan:** {d['insurer']}, {d['plan']}  ·  **Sum insured:** {d['sum_insured']}",
-        f"**Admission:** {d['admission_date']}  ·  **Diagnosis:** {d['diagnosis']}  ·  **Treatment:** {d['treatment']}",
-        f"**Doctor:** {d['treating_doctor']}  ·  **Room:** {d['room']}  ·  **Expected days:** {d['expected_days']}",
-        f"**Hospital estimate:** {d['hospital_estimate']}  ·  **Family share (estimate):** {d['family_share_estimate']}",
-        f"**Family said:** \"{d['family_said']}\"  ·  **Prepared:** {d['prepared_at']}",
+        f"**Patient:** {shown['patient']}  ·  **Hospital:** {shown['hospital']}",
+        f"**Insurer / plan:** {shown['insurer']}, {shown['plan']}  ·  **Sum insured:** {shown['sum_insured']}",
+        f"**Admission:** {shown['admission_date']}  ·  **Diagnosis:** {shown['diagnosis']}  ·  **Treatment:** {shown['treatment']}",
+        f"**Doctor:** {shown['treating_doctor']}  ·  **Room:** {shown['room']}  ·  **Expected days:** {shown['expected_days']}",
+        f"**Hospital estimate:** {shown['hospital_estimate']}  ·  **Family share (estimate):** {shown['family_share_estimate']}",
+        f"**Family said:** \"{shown['family_said']}\"  ·  **Prepared:** {shown['prepared_at']}",
     ]
     status = {"draft": "waiting for the desk", "submitted": "submitted to the TPA", "returned": "returned to the family"}
     components = [

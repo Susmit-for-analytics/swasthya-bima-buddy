@@ -50,6 +50,7 @@ def test_a_draft_card_is_valid_v0_9_with_two_boxes_and_two_buttons():
         for child in ([c["child"]] if "child" in c else []) + c.get("children", []):
             assert child in ids
 
+    assert any("**Doctor:** -" in c.get("text", "") for c in components)  # empty fields show "-", not None
     buttons = {c["action"]["event"]["name"]: c["action"]["event"]["context"] for c in components if c["component"] == "Button"}
     assert set(buttons) == {"approve_preauth", "return_preauth"}
     assert buttons["approve_preauth"] == {"draft": "PA-2003", "officer": {"path": "/officer"}, "note": {"path": "/note"}}

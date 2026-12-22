@@ -289,6 +289,19 @@ Another draft (a Bengali "হ্যাঁ, পাঠিয়ে দিন") app
 
 <img src="docs/screenshots/05_ge_preauth_approve.png" width="620" alt="Pre-auth approved">
 
+### Gemini Enterprise: pre-auth cards with buttons (A2UI over A2A)
+
+The same desk registered over A2A ("Bima Claims Desk (cards)"): each draft is
+an A2UI card built from the database row. A waiting draft has boxes for the
+officer's name and the note to the family, and Approve / Return buttons; a
+decided one shows who decided.
+
+<img src="docs/screenshots/18_ge_a2ui_preauth_card.png" width="620" alt="A2UI pre-auth card in Gemini Enterprise">
+
+A click on Approve records the decision without the model (0.17 s at the desk):
+
+<img src="docs/screenshots/19_ge_a2ui_approve_click.png" width="520" alt="Approve clicked">
+
 ### Gemini Enterprise: Insights for insurers (BigQuery)
 
 Which clauses families misunderstand most:

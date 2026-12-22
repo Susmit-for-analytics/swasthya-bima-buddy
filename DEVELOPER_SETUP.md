@@ -4008,4 +4008,20 @@ agents-cli publish gemini-enterprise --registration-type a2a --deployment-target
    click Approve on one test draft -> one line back. Then ask Buddy on a call
    "pre-auth ka kya hua?" -> "submitted to the TPA".
 
-**Result:** to fill in after the test.
+**Result (22 Dec; desk revision `bima-desk-a2a-00006`, registered as
+"Bima Claims Desk (cards)", A2A).**
+- Gemini Enterprise drew the cards: title, detail lines, divider, the two
+  boxes and the two buttons; a decided draft (PA-2012, submitted) showed
+  "Decision by: Mr. Sen" and no buttons
+  (`docs/screenshots/18_ge_a2ui_preauth_card.png`).
+- Clicks, checked in Cloud SQL afterwards:
+
+| Click | Reply in Gemini Enterprise | Cloud SQL | Desk request time |
+|---|---|---|---|
+| Approve on PA-2005 (name "Sen") | "PA-2005 approved by Sen: submitted to the TPA / insurer." | `submitted`, reviewed_by Sen | 0.17 s (no model) |
+| Return on PA-2008 (name "Sen", note typed) | the return line with the note | `returned`, reviewed_by Sen | 0.14 s (no model) |
+
+- Typed questions (model turns) took 7.8 to 25 s at the desk; the first one
+  65.8 s (the model's first call after the deploy).
+- Fixed after the test: an empty field showed "None" ("Doctor: None"); it
+  now shows "-".
