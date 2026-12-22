@@ -37,6 +37,8 @@ echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 # (no access flag)            new services are private; access is set by hand
 # --set-env-vars              Agent Platform models; Cloud SQL by project ID;
 #                             desk conversations in Cloud SQL; its URL for the card
+# --min-instances 1           one instance always warm: a cold start takes ~27 s
+#                             (package imports), longer than the voice tool waits (20 s)
 # --max-instances 3           staff traffic is small; cap the cost
 gcloud run deploy "${SERVICE}" \
   --source desk_runtime \
@@ -46,6 +48,7 @@ gcloud run deploy "${SERVICE}" \
   --memory 2Gi \
   --cpu 1 \
   --concurrency 8 \
+  --min-instances 1 \
   --max-instances 3 \
   --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},GOOGLE_GENAI_USE_ENTERPRISE=true,DB_INSTANCE=${PROJECT}:${REGION}:bima-buddy-sql-instance,SESSION_SERVICE_URI=cloudsql://,APP_URL=${URL}" \
   --quiet

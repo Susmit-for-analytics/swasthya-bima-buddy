@@ -11,3 +11,4 @@ samples/
 
 # OAuth client downloaded for scripts/gmail_authorize.py: never commit, delete after use
 client_secret*.json
+*.evalset.json

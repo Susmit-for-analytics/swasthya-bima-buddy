@@ -177,9 +177,9 @@ defined terms stay in English; the explanation is in the caller's language.
 | **Gmail API** | the document checklist, from Buddy's own Gmail account (send-only scope) |
 | **Model Armor** | one template screens tool results on voice, and prompts, replies and tool results on the desk (prompt injection, jailbreak, harmful content, malicious URLs) |
 | **Secret Manager** | the database password and the Gmail token, read by code at run time (never env vars or files) |
-| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging; the desk's A2A copy `bima-desk-a2a`, private (only the voice app's service account may call it) |
+| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging; the desk's A2A copy `bima-desk-a2a`, private (only the voice app's service account may call it), one instance always warm (a cold start took 27 s) |
 | **Docker**, **Artifact Registry**, **Cloud Build** | the container image |
-| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy the voice app and the desk's A2A copy to Cloud Run and the desk to Agent Runtime, no stored keys |
+| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy the voice app and the desk's A2A copy to Cloud Run (with their settings: access, warm instance, desk address) and the desk to Agent Runtime, no stored keys |
 | **Cloud Logging** / **Cloud Trace** | the voice trace (turn timing, no words) behind the barge-in and latency numbers; request traces |
 
 ---
@@ -207,6 +207,7 @@ Timings from the server's voice trace (`scripts/call_turns.py`, data in
 | Claim / pre-auth / email actions | 0.6 to 1.5 s, Cloud SQL write or Gmail send included |
 | Reading the e-card photo | 5 to 8 s |
 | Policy wording lookup | a "let me check" after 0.8 s; the answer in 17 to 40 s (median 23 s) |
+| Case status from the desk over A2A ("has anyone taken my callback?") | 0.9 s to Buddy's answer, under 0.1 s at the desk (warm instance) |
 
 Details and the scripted barge-in protocol: [DEVELOPER_SETUP.md, Barge-in](DEVELOPER_SETUP.md#barge-in-in-a-noisy-ward-hindi-bengali).
 
@@ -238,7 +239,8 @@ ID are always read back. Heavy blur is refused before any model call.
 Tickets HO-501 and up in Cloud SQL, one open ticket per call and reason
 (a retry updates it, never duplicates it), lifecycle open → assigned →
 closed, the callback number read back to the family, and the TPA helpline
-read out if the database is down. One unit test per trigger; voice-tested in
+read out if the database is down. The family can ask later whether an
+officer picked it up: Buddy asks the desk over A2A and names the officer. One unit test per trigger; voice-tested in
 Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-officer).
 
 ### Safety and human oversight

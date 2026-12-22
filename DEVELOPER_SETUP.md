@@ -3748,7 +3748,7 @@ on Agent Runtime.**
 | 6 | `bima_buddy/tools/case_status.py`: `check_case_status` (A2A `message/send`, ID token); replaces `preauth_status` in the agent and prompt | done |
 | 7 | `scripts/deploy_desk_a2a.sh`; `deploy.sh` passes `DESK_A2A_URL`; workflow job `deploy-desk-a2a` | done |
 | 8 | Tests (8 new); run the desk locally on the real Cloud SQL and call it over A2A | done |
-| 9 | First deploy of `bima-desk-a2a`, `run.invoker` for `bima-buddy-sa`, push, voice test | to do (user) |
+| 9 | First deploy of `bima-desk-a2a`, `run.invoker` for `bima-buddy-sa`, push (run with `6dbf669`), voice test | done |
 
 ### Files changed
 
@@ -3765,7 +3765,7 @@ on Agent Runtime.**
 | `bima_buddy/prompts.py` | pre-auth follow-up and "did anyone pick up my callback?" call `check_case_status`; if the desk cannot be reached, say so and that the officer will still call |
 | `bima_buddy/tools/preauth.py`, `tests/test_preauth.py` | `preauth_status` and its test removed (now via the desk) |
 | `tests/test_case_status.py` (new) | meanings and who is shown; only a UUID reaches the database; the agent answers JSON (`InMemoryRunner`); the request carries only the session ID; `desk_answer` reads an A2A task; the tool calls the desk with its own session (`httpx.MockTransport`); no address -> error; agent has the new tool |
-| `scripts/deploy_desk_a2a.sh` (new) | copies the packages into `desk_runtime/`, `gcloud run deploy bima-desk-a2a --source desk_runtime` (private, 1 CPU, 2 GiB, max 3), env: Agent Platform, `DB_INSTANCE` by project ID, `SESSION_SERVICE_URI=cloudsql://`, `APP_URL` (its own URL, for the card; set after the first deploy) |
+| `scripts/deploy_desk_a2a.sh` (new) | copies the packages into `desk_runtime/`, `gcloud run deploy bima-desk-a2a --source desk_runtime` (private, 1 CPU, 2 GiB, min 1 warm, max 3), env: Agent Platform, `DB_INSTANCE` by project ID, `SESSION_SERVICE_URI=cloudsql://`, `APP_URL` (its own URL, for the card; set after the first deploy) |
 | `deploy.sh` | reads the `bima-desk-a2a` URL and passes `DESK_A2A_URL` to the voice app |
 | `.github/workflows/deploy.yml` | job `deploy-desk-a2a` (after `test`, next to the other two) |
 | `README.md` | architecture, A2A row, Cloud Run and GitHub Actions rows, 175 tests |
@@ -3832,7 +3832,44 @@ gcloud run services add-iam-policy-binding bima-desk-a2a --region us-central1 ^
    up and will call back", in Bengali.
 6. Logs: `gcloud logging read "resource.labels.service_name=bima-desk-a2a" --limit 20`.
 
-**Result:** to fill in after the deploy.
+**Result (22 Dec, commit `6dbf669`; voice revision `bima-buddy-00029`, desk
+`bima-desk-a2a-00003`).**
+- The voice app has `DESK_A2A_URL`. The desk answers 403 without a token,
+  and 200 with one: the card plus `CLM-1009` for `f230cc18`, in 1.5 s then 0.7 s
+  (15.8 s from India).
+- Voice test, conversation `9b9937e3`, one call in Bengali and Hindi:
+
+| Time (IST) | Caller | Buddy | Desk (log) |
+|---|---|---|---|
+| 22:05 | "আমার কোন কারো সাথে কথা বলা দরকার" (I need to talk to someone) | `request_human_callback` -> `HO-514`, number read back | |
+| 22:07 | "আমার কলব্যাক রিকোয়েস্টটা কি কেউ দেখছে?" (is anyone looking at my callback?) | `check_case_status` -> **timed out at 20 s** -> "I cannot reach the insurance desk right now, but an officer will contact you soon" (the fallback in the prompt) | 200 after **27.7 s**: cold start |
+| 22:07 | "मेरा कॉल बैक किसी ने लिया क्या?" | `check_case_status` -> "your request is still waiting for an officer to pick it up" (0.9 s) | 200, 0.08 s |
+| (GE) | staff: "Assign HO-514 to Officer Roy" | | |
+| 22:11 | "আমার কলব্যাকটা কি কেউ নিয়েছেন?" (has anyone taken my callback?) | `check_case_status` -> "অফিসার রয় পিক করেছেন। তিনি শীঘ্রই আপনাকে কল করবেন।" (Officer Roy has picked it up and will call soon) (0.9 s) | 200, 0.06 s |
+
+- `call_turns.py --session 9b9937e3`: `check_case_status` first audio median
+  0.9 s (n=3), `request_human_callback` 1.1 s, turns without a tool median 0.0 s.
+- **Cold start, from the desk's log:** "Starting new instance" 16:37:11, then
+  "Started server process" 16:37:38 (27 s to import the packages on 1 CPU),
+  then the request was answered at 16:37:39. A warm desk answers in under
+  0.1 s.
+- Seen in the same call:
+  - one Live reply had two Chinese characters ("回调", callback) inside the
+    Bengali (a model slip);
+  - a video playing nearby was heard as a turn; Buddy said it only helps
+    with health insurance.
+
+**Fix for the cold start: one warm desk instance.** `deploy_desk_a2a.sh` now
+passes `--min-instances 1` for `bima-desk-a2a` only (the voice app's settings
+in `deploy.sh` are unchanged). The first case-status question is then as fast as
+the others (under 0.1 s at the desk). An idle instance costs roughly $15 to
+$20 a month (1 CPU, 2 GiB). Other options were not chosen: startup CPU boost
+plus a wake-up call from the voice app (more code), or leaving the fallback
+line.
+Applied at once with `gcloud run services update bima-desk-a2a --region
+us-central1 --min-instances 1` (revision `bima-desk-a2a-00004`); from the next
+push on, the workflow job `deploy-desk-a2a` sets it on every deploy, because it
+is in the script.
 
 ### Next: step 4b (A2UI cards in Gemini Enterprise)
 
