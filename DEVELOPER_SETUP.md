@@ -41,6 +41,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 19. [Fixes found in the end-to-end check (12 to 13 Dec)](#fixes-found-in-the-end-to-end-check-12-to-13-dec)
 20. [Deploy commands: gcloud, agents-cli, adk deploy](#deploy-commands-gcloud-agents-cli-adk-deploy)
 21. [Answer cache: a policy question is searched once (pgvector)](#answer-cache-a-policy-question-is-searched-once-pgvector)
+22. [Conversations saved in Cloud SQL (ADK sessions)](#conversations-saved-in-cloud-sql-adk-sessions)
 
 ## Files
 
@@ -55,6 +56,8 @@ bima_buddy/             the agent package
   callbacks.py          reads an e-card photo attached in the chat; blocks claim and pre-auth
                         saving until a spoken yes; spots when a person should take over
   gmail.py              sends email from Buddy's own Gmail account (Gmail API, send only)
+  sessions.py           conversations (ADK sessions) saved in Cloud SQL: cloudsql:// scheme,
+                        call keeps going after a chat upload, photos not kept
   db.py                 Cloud SQL for PostgreSQL: the claims, handoffs and preauth_drafts tables
                         (answer_cache.py adds the answer_cache table)
   prompts.py            what each agent is told to do
@@ -77,6 +80,7 @@ scripts/
   make_sample_ecards.py makes synthetic e-card photos into samples/ (not in git)
   ecard_accuracy.py     runs the e-card reader on every sample photo, prints the accuracy table
   show_claims.py        checks the Cloud SQL connection, prints the latest claims
+  show_sessions.py      saved conversations: list, show one, purge old ones
   handoff_desk.py       the claims desk: lists hand-offs, moves them open -> assigned -> closed
   deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
   load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
@@ -87,7 +91,8 @@ scripts/
   make_qr.py            the QR code and the printable desk poster (docs/)
 docs/                   qr_bima_buddy.png, desk_poster.html
 
-main.py                 web server for the container (Docker, Cloud Run)
+main.py                 web server for the container (Docker, Cloud Run); conversations
+                        in Cloud SQL when SESSION_DB_URL=cloudsql://; hides the session list
 Dockerfile              how the container image is built
 .dockerignore           files kept out of the image
 requirements.txt        packages the app needs (go into the image)
@@ -124,7 +129,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 162 tests pass. They make no model calls.
+**3. Run the tests.** You should see 168 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -137,8 +142,9 @@ adk web --no-reload --session_service_uri memory://
 ```
 
 On Windows, `--no-reload` avoids an asyncio subprocess error.
-`--session_service_uri memory://` keeps sessions in memory, as on Cloud Run
-(`main.py`). Without it, adk web stores sessions in SQLite (`.adk/`), and an
+`--session_service_uri memory://` keeps sessions in memory (Cloud Run saves
+them in Cloud SQL since 22 Dec, with a fix for the problem below: see
+"Conversations saved in Cloud SQL"). Without it, adk web stores sessions in SQLite (`.adk/`), and an
 e-card photo attached during a call fails: the chat upload and the call
 write to the same session at the same time, and SQLite refuses the second
 write ("The last_update_time provided in the session object is earlier than
@@ -1896,7 +1902,7 @@ app = get_fast_api_app(
 |---|---|
 | `agents_dir` | the folder `main.py` is in (`/app` in the image). Every folder in it is an agent; in the image that is only `bima_buddy/`. |
 | `allow_origins` | lets the browser page work through the `gcloud run services proxy` (explained in Step 2). |
-| `session_service_uri` | where conversations are stored. `memory://` keeps them in the server's memory for now; a later step points `SESSION_DB_URL` at Cloud SQL. |
+| `session_service_uri` | where conversations are stored. `memory://` keeps them in the server's memory; since 22 Dec `deploy.sh` sets `SESSION_DB_URL=cloudsql://` (Cloud SQL, see "Conversations saved in Cloud SQL"). |
 | `artifact_service_uri` | where files (such as an e-card photo) are stored; in memory for now. |
 | `web=True` | serves the dev UI page. With `False` there would be only the API. |
 | `trace_to_cloud` | sends traces to Cloud Trace when the env var `TRACE_TO_CLOUD` is `true` (set on Cloud Run, off locally). |
@@ -2083,7 +2089,7 @@ The flags in `deploy.sh`:
 | `--service-account bima-buddy-sa@...` | run as the Step 1 account, with only its four roles |
 | (no access flag) | a deploy keeps the service's current access: private until 6 Dec 2026, public for the judging week (see [Live link for judges](#live-link-for-judges)) |
 | `--timeout 3600` | a voice call is one long WebSocket request; the 5-minute default would cut it (60 min is the maximum) |
-| `--session-affinity` | keep a caller on the same instance, because sessions are in memory for now |
+| `--session-affinity` | keep a caller on the same instance: the e-card photo (artifact) is in that instance's memory (conversations are in Cloud SQL since 22 Dec) |
 | `--memory 2Gi --cpu 2` | room for audio streaming and the ADK server |
 | `--concurrency 20` | at most 20 calls per instance (default 80; each call holds a WebSocket and streams audio) |
 | `--max-instances 5` | caps the cost |
@@ -3150,7 +3156,9 @@ update_time in storage. Please check if it is a stale session".
 and the call write to the same session at the same time, and ADK's SQLite
 session service refuses the second write. Cloud Run keeps sessions in memory
 (`main.py`, `memory://`), which has no such check, so the live app was not
-affected (the upload worked on Cloud Run on 6 Dec).
+affected (the upload worked on Cloud Run on 6 Dec). (Since 22 Dec Cloud Run
+saves sessions in Cloud SQL; `CloudSqlSessionService` handles this case, see
+"Conversations saved in Cloud SQL".)
 
 **Fix:** run locally with in-memory sessions, like Cloud Run:
 
@@ -3451,3 +3459,176 @@ more `error`.
   co-pay question, because the estimate needs all three. That is saved as
   its own question: the next family asking for an estimate on the same plan
   gets it from the cache.
+
+---
+
+## Conversations saved in Cloud SQL (ADK sessions)
+
+**What.** The voice app saves every conversation in Cloud SQL, in the same
+`bima_buddy` database as the claims. A redeploy, a restart or a second Cloud
+Run instance no longer loses a family's conversation.
+
+**Why.** Until now `main.py` used `memory://`: sessions lived in one
+instance's memory. Cloud SQL was chosen in the deck for everything
+long-term, and every claim, hand-off and pre-auth already stores the
+`session_id`, so a saved conversation can be joined to what it led to.
+
+### Decisions (with the reasons)
+
+**Which session service? `DatabaseSessionService`, for the voice app.**
+
+| | `DatabaseSessionService` | `VertexAiSessionService` |
+|---|---|---|
+| Where the data lives | our Cloud SQL Postgres (`bima_buddy` database) | Agent Platform's managed Sessions, inside an Agent Runtime engine |
+| Who uses it | **the voice app on Cloud Run (this step)** | **the Claims Desk, already**: Agent Runtime and Gemini Enterprise manage its sessions (that is what `roles/aiplatform.sessionUser` from 13 Dec is for) |
+
+The voice app goes to Cloud SQL, not Vertex, because:
+- **The deck decided it:** Cloud SQL holds everything long-term.
+- **One database:** sessions sit next to claims, hand-offs, pre-auths and the
+  answer cache, so one SQL query joins a claim to its conversation.
+- **Speed and control:** Postgres is in the same region and readable with
+  plain SQL; Vertex sessions are one more API call per event.
+
+The desk stays on managed Sessions: Gemini Enterprise calls it through Agent
+Runtime, which manages them itself.
+
+**Cloud SQL or BigQuery? Cloud SQL (Postgres).** Sessions are read and
+written on every turn: small, fast writes, which is a job for Postgres.
+BigQuery is for analytics: it already gets anonymised conversation records
+for the Insights agent (`scripts/load_insights.py`). A BigQuery analytics
+plugin could be added later, alongside session storage, not instead of it.
+
+**Checkpoints? ADK has no separate checkpointer (unlike LangGraph): the
+session is the checkpoint.**
+- Every event is appended to `events` as it happens: the caller's words
+  (transcript), Buddy's reply, each tool call and its result, and each state
+  change. No audio is saved.
+- State is saved with it:
+  - `sessions.state`: the card read, pending read-backs, hand-off triggers;
+  - `user_states`: `user:` keys, kept across one user's conversations;
+  - `app_states`: `app:` keys, shared by all conversations.
+- Loading a session by its ID rebuilds the conversation and its state.
+- ADK 2.16 also has `ResumabilityConfig(is_resumable=True)`: it re-runs an
+  invocation that failed midway, best effort, and a tool may run twice (ours
+  are safe to repeat: idempotency keys). **Not turned on:** a dropped live
+  audio stream cannot be resumed mid-sentence anyway. Reconnecting to the
+  same saved session is the useful part.
+
+**Tables** (ADK creates them on first use, next to ours):
+
+```
+sessions                one row per conversation: state, create / update time
+events                  every event, in order (the checkpoint)
+user_states, app_states `user:` and `app:` state
+adk_internal_metadata   ADK's schema version
+claims, handoffs, preauth_drafts, answer_cache   ours, unchanged
+```
+
+### How it is wired
+
+```
+deploy.sh   SESSION_DB_URL=cloudsql://
+main.py     sessions.register()                       scheme "cloudsql" -> factory
+            get_fast_api_app(session_service_uri=SESSION_DB_URL)
+                -> ADK's service registry -> CloudSqlSessionService
+bima_buddy/sessions.py
+            CloudSqlSessionService(DatabaseSessionService)
+              engine: SQLAlchemy "postgresql+asyncpg://", async_creator=db.connect
+                      (Cloud SQL Connector, user bima_app, password from Secret
+                      Manager: never in a URL), 5 + 5 connections per instance,
+                      pre-ping (Cloud SQL closes idle connections)
+local adk web   stays memory:// (`adk web --no-reload --session_service_uri memory://`)
+```
+
+`requirements.txt` gets `sqlalchemy[asyncio]` (ADK's `db` extra without
+Spanner); `requirements-dev.txt` gets `aiosqlite`, so the tests run the same
+session service on SQLite with no database server.
+
+### Three problems found, and the fix for each
+
+**1. An e-card uploaded during a call would end the call.** A call loads its
+session once and saves each event to it. The paperclip upload goes through
+another endpoint (`/run_sse`) and saves its own events to the same session.
+`DatabaseSessionService` then refuses the call's next save:
+`StaleSessionError: The session has been modified in storage since it was
+loaded`. That is the same error seen locally on 13 Dec with adk web's SQLite.
+`memory://` never checked this. Reproduced on SQLite and on Cloud SQL:
+
+| Service | Upload during the call, then the call saves |
+|---|---|
+| `memory://` | saved |
+| `DatabaseSessionService` | `StaleSessionError` (the call would end) |
+| `CloudSqlSessionService` | saved: reload the session's state and revision (no events), save again; logs `{"session_db": "reloaded_after_upload"}` |
+
+Nothing is lost: the upload's events and state are already saved, and the
+call's event goes after them.
+
+**2. The public page would list every family's conversations.** The dev UI
+calls every visitor `user` (checked in the Cloud Run request log:
+`/apps/bima_buddy/users/user/sessions`). With saved sessions, its Sessions
+panel would show every family's past conversations to anyone with the link.
+`main.py` now answers that one list request with `[]` (`HideSessionList`).
+A conversation can still be opened by its own ID, a random UUID that is in
+the family's own browser address bar; creating, reading and saving sessions
+work as before.
+
+**3. The e-card photo would be saved in the database.** ADK saves the user's
+message with its attachment, so each upload put the card photo (base64) into
+`events`. The card's fields are already in the state (`ecard`) and the photo
+stays in the artifact store for the call. So `CloudSqlSessionService` saves
+the attachment as a note: `[image/png attached; not kept]`. The card reader
+is unaffected: it reads the photo from the incoming message, not from the
+saved event.
+
+**How long conversations are kept:** `python scripts/show_sessions.py purge
+--days 30` deletes conversations not touched for 30 days, with their events
+(through ADK's own `delete_session`). Run it by hand or from a scheduler.
+
+### Speed
+
+Each save is about a dozen round trips: lock the session row, read the
+`app:` and `user:` state, insert the event, commit.
+
+| From | Save |
+|---|---|
+| Kolkata (local check) | ~3.3 s (each round trip to us-central1 ~0.25 s) |
+| Cloud Run, next to the database | to be read from the logs after the push |
+
+A save over 300 ms logs `{"session_db": "slow_save", "ms": ...}`. So a slow
+database shows up in the logs before a caller notices it. Cloud Run should
+show none.
+
+### Checks run (22 Dec)
+
+| Step | What | Result |
+|---|---|---|
+| 1 | Unit tests on SQLite (`tests/test_sessions.py`, 6 tests) | stale save -> reload -> saved; a conversation and `user:` state survive a new service object; photo saved as a note; `cloudsql://` registered; session list hidden. 168 tests in all |
+| 2 | Service on the real Cloud SQL | upload-during-call save works (plain service: `StaleSessionError`); ADK's tables created next to ours |
+| 3 | `uvicorn main:app` locally with `SESSION_DB_URL=cloudsql://`: create a session, upload the Care Supreme card through `/run_sse`, stop the server, start a new one, read the session | card read ("E-card read. Please check: ..."); list answered `[]`; after the restart the 2 events and the `ecard` state came back; the saved upload shows `[image/png attached; not kept]` |
+| 4 | Test conversations deleted | `show_sessions.py list`: 0 |
+
+### See the saved conversations
+
+```
+python scripts/show_sessions.py list            latest conversations, events, what each led to (CLM / HO / PA)
+python scripts/show_sessions.py show 1f34       one conversation, event by event
+python scripts/show_sessions.py purge --days 30 delete conversations idle for 30 days
+```
+
+They hold what families said (names, policy numbers, phone numbers), so
+only the developer or claims staff run this.
+
+### After the push
+
+1. Voice: attach a card, make a short call (ask one question), hang up.
+2. `python scripts/show_sessions.py list`: the conversation is there with its events.
+3. Reload the page with the same `?session=...` address: the chat history is back.
+4. Attach the card again **during** a call: the call goes on. The log shows
+   `reloaded_after_upload`.
+5. Check the save times next to the database (there should be no `slow_save` lines):
+
+```
+gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=bima-buddy AND jsonPayload.session_db:*" --limit 20 --format "value(timestamp,jsonPayload)"
+```
+
+6. Compare reply latency with earlier calls: `python scripts/call_turns.py` (any session).

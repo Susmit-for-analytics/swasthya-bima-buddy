@@ -29,12 +29,13 @@ echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 #                             for the judging week, set once by hand (DEVELOPER_SETUP.md)
 # --timeout 3600              a voice call is one long WebSocket request;
 #                             the default 5 minutes would cut it (max 60)
-# --session-affinity          keep a caller on the same instance, since
-#                             sessions are in memory for now
+# --session-affinity          keep a caller on the same instance: the e-card
+#                             photo (artifact) is kept in that instance's memory
 # --memory / --cpu            room for audio streaming and the ADK server
 # --concurrency 20            at most 20 calls per instance (default 80)
 # --max-instances 5           cap the cost
-# --set-env-vars              project for Cloud Trace; turn tracing on
+# --set-env-vars              project for Cloud Trace; turn tracing on;
+#                             save conversations in Cloud SQL (bima_buddy/sessions.py)
 # --quiet                     never stop to ask a question (needed in CI)
 gcloud run deploy "${SERVICE}" \
   --source . \
@@ -47,5 +48,5 @@ gcloud run deploy "${SERVICE}" \
   --cpu 2 \
   --concurrency 20 \
   --max-instances 5 \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true,SESSION_DB_URL=cloudsql://" \
   --quiet

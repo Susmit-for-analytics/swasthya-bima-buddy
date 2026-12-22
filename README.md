@@ -167,7 +167,7 @@ defined terms stay in English; the explanation is in the caller's language.
 | **Gemini Enterprise Agent Platform** | all four models; **Agent Runtime** hosts the Claims Desk |
 | **Gemini Enterprise app** | the Claims Desk registered for staff (ADK mode): queue, pre-auth cards, insights |
 | **Agent Search** (Vertex AI Search) | the policy wording data store behind the Policy Expert |
-| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup |
+| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup; every voice conversation saved with ADK's `DatabaseSessionService` (survives restarts, joined to the claim it led to; photos not kept, idle ones deleted after 30 days) |
 | **BigQuery** + Conversational Analytics | anonymised conversation history for the Insights agent: read-only `BigQueryToolset`, `AI.FORECAST` (TimesFM) and `ML.DETECT_ANOMALIES`, 1 GB query cap |
 | **Gmail API** | the document checklist, from Buddy's own Gmail account (send-only scope) |
 | **Model Armor** | one template screens tool results on voice, and prompts, replies and tool results on the desk (prompt injection, jailbreak, harmful content, malicious URLs) |
@@ -246,7 +246,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **162 unit tests** (no model calls) run on every push before deploying.
+- **168 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -374,7 +374,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 162 tests, no model calls
+pytest tests -q                                       # 168 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
