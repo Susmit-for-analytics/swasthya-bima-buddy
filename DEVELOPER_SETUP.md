@@ -3301,7 +3301,7 @@ request "Reply in Hindi. Care Supreme: room rent limit?"
 | 3 | Agents write the question in short English | done |
 | 4 | Unit tests | done |
 | 5 | Real run: cold ask, then rewordings | done |
-| 6 | Push, then a voice call and a GE question (logs show the hit and its time) | to do |
+| 6 | Push, then a voice call and a GE question (logs show the hit and its time) | done |
 
 ### Step 1: embedding model and threshold
 
@@ -3430,3 +3430,24 @@ The push redeploys both apps (GitHub Actions). Then:
    and ask it in other words. Buddy should answer at once the second time.
 2. GE desk: ask the same question for the same plan in English.
 3. Read the log lines above: `miss` + `stored`, then `hit` with its `ms`.
+
+**Result (22 Dec, after the fix, run #25).** The desk reads Cloud SQL again
+("There are 6 open hand-offs."); its cache lines are `miss`/`stored`/`hit`, no
+more `error`.
+
+| Time (UTC) | App | What was sent to the Policy Expert | Cache |
+|---|---|---|---|
+| 07:04 | voice | "what is the room rent limit and are there any associated proportionate deductions or co-payment?" | miss, saved |
+| 07:06 | desk | "is there any cap on room rent?" | miss at 0.822 (a narrower question), saved |
+| 07:07 | desk | Hindi: "what is the co-pay?" | miss, saved |
+| 07:09 | voice | "is there a sub-limit or restriction on ICU charges?" | miss at 0.837, saved |
+| 07:09 | desk | ICU charges limit | **hit, 0.964, 195 ms**: the voice call's answer |
+
+- **One answer, both apps:** the desk's ICU question was answered from what
+  the voice call saved 30 s earlier, in 195 ms instead of a search (11 to 40 s).
+- **Lookup next to the database:** 195 to 1432 ms on Cloud Run and Agent
+  Runtime (vs ~3.5 s from India).
+- The voice agent turns "room rent limit?" into a room rent + deductions +
+  co-pay question, because the estimate needs all three. That is saved as
+  its own question: the next family asking for an estimate on the same plan
+  gets it from the cache.
