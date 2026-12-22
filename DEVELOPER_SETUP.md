@@ -40,6 +40,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 18. [How the deploy files fit together (clean-up, 8 Dec)](#how-the-deploy-files-fit-together-clean-up-8-dec)
 19. [Fixes found in the end-to-end check (12 to 13 Dec)](#fixes-found-in-the-end-to-end-check-12-to-13-dec)
 20. [Deploy commands: gcloud, agents-cli, adk deploy](#deploy-commands-gcloud-agents-cli-adk-deploy)
+21. [Answer cache: a policy question is searched once (pgvector)](#answer-cache-a-policy-question-is-searched-once-pgvector)
 
 ## Files
 
@@ -47,15 +48,18 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 bima_buddy/             the agent package
   agent.py              the voice agent (Gemini 3.8 Live)
   policy_expert.py      text agent that searches the policy wordings (Gemini 4 Hydrogen)
+  answer_cache.py       saves Policy Expert answers in Cloud SQL (pgvector); a repeated
+                        question for the same plan and language skips the search
   voice_trace.py        plugin: logs voice turn timing (no words) for the barge-in test
   guardrails.py         Model Armor plugins: tool results on voice; everything on the desk
   callbacks.py          reads an e-card photo attached in the chat; blocks claim and pre-auth
                         saving until a spoken yes; spots when a person should take over
   gmail.py              sends email from Buddy's own Gmail account (Gmail API, send only)
   db.py                 Cloud SQL for PostgreSQL: the claims, handoffs and preauth_drafts tables
+                        (answer_cache.py adds the answer_cache table)
   prompts.py            what each agent is told to do
   config.py             all settings + get_secret() for Secret Manager
-  models.py             the 4 models, each pinned to Agent Platform
+  models.py             the 4 models + the embedding model, each pinned to Agent Platform
   tools/estimator.py    out-of-pocket calculator
   tools/ecard.py        e-card reader: blur check + Gemini 3.8 Flash + format checks
   tools/claims.py       claim intimation: prepare + read back, then save after "haan"
@@ -77,6 +81,7 @@ scripts/
   deploy_desk.py        copies the packages into desk_runtime/ and deploys it to Agent Runtime
   load_insights.py      loads anonymised conversations into BigQuery for the Insights agent
   call_turns.py         per-turn reply latency and natural barge-ins of any real call
+  answer_cache.py       asks the Policy Expert (cache or search, with times); lists or clears the cache
   model_armor_check.py  screens sample texts with the Model Armor template, prints the verdicts
   gmail_authorize.py    one-time Gmail sign-in of Buddy's account; stores the token in Secret Manager
   make_qr.py            the QR code and the printable desk poster (docs/)
@@ -119,7 +124,7 @@ gcloud config set project YOUR_PROJECT_ID
 gcloud services enable aiplatform.googleapis.com secretmanager.googleapis.com
 ```
 
-**3. Run the tests.** You should see 152 tests pass. They make no model calls.
+**3. Run the tests.** You should see 162 tests pass. They make no model calls.
 
 ```bash
 pytest tests -v
@@ -2936,8 +2941,8 @@ What it says:
   policy wording (17 to 40 s). Buddy usually covers the lookup with a short
   "let me check" (0.8 s), but in one Bengali turn it stayed silent for 40 s.
   One `prepare_preauth` turn (31.8 s) waited for a wording lookup still
-  running. Next step: a semantic cache of clause answers (pgvector, per plan
-  and language), so a repeated question skips the lookup.
+  running. Since 22 Dec a repeated question skips the lookup (answer cache,
+  section 21).
 - **Ward noise with other voices: no false barge-ins.** Buddy spoke 41
   turns (26 + 15) with the noise playing and stopped 3 times, each time
   because the caller spoke; every one of the 39 caller utterances came with
@@ -3260,3 +3265,131 @@ and by convention goes last. `bima_buddy` here is the value of
 `adk deploy cloud_run`, adk's options and the agent folder come before the lone
 `--`, gcloud's options after it. The same holds for `gcloud run deploy` and
 `agents-cli deploy`: named options in any order.
+
+---
+
+## Answer cache: a policy question is searched once (pgvector)
+
+**What.** The Policy Expert's answers are saved in Cloud SQL. When the same
+question comes again for the same plan and reply language, in other words,
+the saved answer is returned without a search. The voice agent and the
+Claims Desk call the same `policy_expert`, so they share the cache.
+
+**Why.** The wording lookup takes 11 to 40 s and the family waits in silence
+(see the barge-in section: one Bengali turn was silent for 40 s). Families
+ask the same few questions (room rent, co-pay, waiting period) about the same
+few plans, and the answer comes from the same PDF every time.
+
+```
+request "Reply in Hindi. Care Supreme: room rent limit?"
+  1. reply language from the "Reply in ..." prefix     no prefix   -> no cache
+  2. plan: exactly one of the 5 plans named            none or two -> no cache
+  3. question -> vector (gemini-embedding-2, 768 numbers, global, ~0.5 s)
+  4. closest saved question, same plan + language + wording version, < 30 days
+     similarity >= 0.95  -> saved answer (no search, no Hydrogen call)
+     otherwise           -> Policy Expert searches as usual; the answer is saved
+                            in the background if it has a "Source:" line
+  the cache may hold a question up for at most 5 s, then the search starts
+  anything fails (embedding, Cloud SQL) -> the search runs as if there were no cache
+```
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Pick the embedding model and the threshold on real questions | done |
+| 2 | `bima_buddy/answer_cache.py` + two callbacks on `policy_expert` | done |
+| 3 | Agents write the question in short English | done |
+| 4 | Unit tests | done |
+| 5 | Real run: cold ask, then rewordings | done |
+| 6 | Push, then a voice call and a GE question (logs show the hit and its time) | to do |
+
+### Step 1: embedding model and threshold
+
+`gemini-embedding-2` answers at location `global`, like the other text
+models (`gemini-embedding-001` only in us-central1). It takes one text per
+call (a list is treated as one input). Similarity of each question to
+"Care Supreme: room rent limit?" (cosine, task type `SEMANTIC_SIMILARITY`):
+
+| Question | Similarity | |
+|---|---|---|
+| Care Supreme: is there any limit on room rent? | 0.975 | same question |
+| Care Supreme: room rent cap per day? | 0.974 | same question |
+| Care Supreme: what is the room rent limit? | 0.972 | same question |
+| Care Supreme: room rent limit kya hai? (Hinglish) | 0.932 | same question |
+| Care Supreme: ICU limit? | 0.923 | different |
+| Care Supreme: which room category is allowed? | 0.901 | different |
+| Care Supreme: waiting period for cataract? | 0.883 | different |
+| Care Supreme: co-pay? | 0.866 | different |
+| Care Supreme: is cosmetic surgery covered? | 0.854 | different |
+| SBI Retail Health: room rent limit? | 0.828 | other plan |
+
+So: **0.95**, and the question in English. Mixed-language rewordings score
+lower (a Hindi wording of the room-rent question scored 0.876, below the ICU
+question), so both prompts now say: write the question itself in short
+English; the answer still comes in the caller's language. A miss only costs
+a search; a wrong hit would read out the wrong clause. Plan and language are
+exact filters, not left to the vector.
+
+### Step 2: the code
+
+- `bima_buddy/answer_cache.py`:
+  - `language_of`, `plan_of`, `question_of` read the request.
+  - `embed()` calls the embedding model; the client is `models.embedding_client()`.
+  - `lookup()` / `store()` use table `answer_cache` in the claims database.
+    `CREATE EXTENSION vector` and the table are created on first use, apart
+    from the claims schema, so a pgvector problem never touches claims.
+  - Two callbacks on `policy_expert`:
+    - `answer_from_cache` (`before_agent_callback`): returning Content skips
+      the agent.
+    - `save_to_cache` (`after_model_callback`): saves a finished answer with a
+      `Source:` line, "Coverage: not covered" answers included. "The policy
+      wording I have does not say this." is never saved.
+- No vector index: an exact search over one plan and language is fast with a
+  few thousand rows (add HNSW at ~100k).
+- One log line per lookup, no words:
+  `{"answer_cache": "hit"|"miss"|"stored"|"too_slow"|"error", "plan", "language", "similarity", "ms"}`.
+- Settings in `config.py`: `ANSWER_CACHE` (on/off), `EMBEDDING_MODEL`,
+  `CACHE_SIMILARITY` (0.95), `CACHE_WAIT_SECONDS` (5), `CACHE_DAYS` (30) and
+  `WORDING_VERSION`. **Change `WORDING_VERSION` when the PDFs in the data
+  store change**: the old answers are then never served again.
+- The hand-off triggers still work on a cached answer ("Coverage: not
+  covered" -> denial risk), and Model Armor screens it like any tool result.
+
+### Step 5: real run
+
+```
+python scripts/answer_cache.py clear
+python scripts/answer_cache.py ask "Reply in Hindi. Care Supreme: room rent limit?" "Reply in Hindi. Care Supreme: is there any limit on room rent?" "Reply in Hindi. Care Supreme: what is the room rent cap per day?"
+python scripts/answer_cache.py list
+```
+
+Result (22 Dec, from Kolkata, all three in one process):
+
+| Ask | Cache | Time |
+|---|---|---|
+| room rent limit? | `too_slow` (cold start: secret, Cloud SQL certificate, first embedding, ~20 s) -> searched; saved when the lookup finished | 19.9 s |
+| is there any limit on room rent? | **hit**, similarity 0.975, same answer and Source line | **4.9 s** |
+| what is the room rent cap per day? | miss at 0.947 -> searched, saved | 8.7 s |
+
+Earlier runs in the same check: "ICU limit?" missed at 0.907 (no wrong
+hit); "Reply in Bengali ... room rent limit?" missed because only a Hindi
+answer was saved.
+
+The 4.9 s hit is two Cloud SQL round trips from India to us-central1 (open
+the connection ~2 s, query + hit counter ~1 s) plus the embedding. Cloud Run
+and the desk run in us-central1 next to the database; their time is the
+`ms` in the `hit` log line:
+
+```
+gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=bima-buddy AND jsonPayload.answer_cache:*" --limit 20 --format "value(timestamp,jsonPayload)"
+```
+
+The first policy question on a new Cloud Run instance pays the cold start
+once; the 5 s cap keeps it from adding more than 5 s to that question.
+
+### Step 6: after the push
+
+The push redeploys both apps (GitHub Actions). Then:
+1. Voice: ask a room-rent question on a card's plan, hang up, call again
+   and ask it in other words. Buddy should answer at once the second time.
+2. GE desk: ask the same question for the same plan in English.
+3. Read the log lines above: `miss` + `stored`, then `hit` with its `ms`.

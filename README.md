@@ -135,6 +135,7 @@ AI), never an API key; each is pinned in `bima_buddy/models.py`.
 | **Gemini 4 Hydrogen** | global | the Policy Expert (searches the wordings, answers with the clause in the caller's language), the Claims Desk supervisor, the Insights agent | strong reasoning over long legal text and tool use; thinking set to LOW for speed |
 | **Gemini 3.8 Flash** | global | reading the e-card photo into fields with a confidence per field (structured output) | fast and accurate vision at low cost |
 | **Gemini 4 Carbon** | global | reserved as the judge for an ADK evaluation set | not used in the prototype yet |
+| **gemini-embedding-2** | global | turns each policy question into a vector for the answer cache (Cloud SQL, pgvector) | multilingual; the same question in other words scores 0.97, a different one at most 0.92 |
 
 The money is never computed by a model: `tools/estimator.py` applies the
 room-rent cap, proportionate deduction and co-pay in code.
@@ -166,7 +167,7 @@ defined terms stay in English; the explanation is in the caller's language.
 | **Gemini Enterprise Agent Platform** | all four models; **Agent Runtime** hosts the Claims Desk |
 | **Gemini Enterprise app** | the Claims Desk registered for staff (ADK mode): queue, pre-auth cards, insights |
 | **Agent Search** (Vertex AI Search) | the policy wording data store behind the Policy Expert |
-| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason |
+| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup |
 | **BigQuery** + Conversational Analytics | anonymised conversation history for the Insights agent: read-only `BigQueryToolset`, `AI.FORECAST` (TimesFM) and `ML.DETECT_ANOMALIES`, 1 GB query cap |
 | **Gmail API** | the document checklist, from Buddy's own Gmail account (send-only scope) |
 | **Model Armor** | one template screens tool results on voice, and prompts, replies and tool results on the desk (prompt injection, jailbreak, harmful content, malicious URLs) |
@@ -245,7 +246,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **152 unit tests** (no model calls) run on every push before deploying.
+- **162 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -373,7 +374,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 152 tests, no model calls
+pytest tests -q                                       # 162 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
@@ -394,15 +395,14 @@ Runtime setup is in [DEVELOPER_SETUP.md](DEVELOPER_SETUP.md), step by step.
 
 **Limits of the prototype.**
 - The customer UI is ADK's developer page (`adk web`), not a branded app.
-- The wording lookup takes 17 to 40 s; Buddy fills the gap with a short
-  "let me check", but not every time.
+- A new wording lookup takes 11 to 40 s; Buddy fills the gap with a short
+  "let me check", but not every time. A repeated question (same plan and
+  language, in other words) comes from the answer cache instead.
 - The noise test used one speaker at an unmeasured volume and one tester.
 - The Gmail sender is in Testing mode, so its token is renewed weekly.
 - The Claims Desk is visible only inside our Gemini Enterprise app.
 
 **Next.**
-- A semantic cache of clause answers (pgvector in Cloud SQL, per plan and
-  language) so common questions skip the lookup.
 - RAG Engine for PDFs the family uploads (their own policy schedule).
 - The voice agent calling the Claims Desk over A2A, and A2UI cards in
   Gemini Enterprise.

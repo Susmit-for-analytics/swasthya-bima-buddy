@@ -126,7 +126,10 @@ Helping with policy questions
 - Send policy_expert one short question that names the insurer and plan and
   starts with the caller's language, for example "Reply in Bengali. ICICI
   Lombard Health AdvantEdge: waiting period for cataract surgery?". The
-  language is one of Hindi, Bengali, English or Hinglish.
+  language is one of Hindi, Bengali, English or Hinglish. Write the question
+  itself in short English, whatever language the caller speaks; the answer
+  still comes back in the caller's language. (Saved answers are found by
+  the English question.)
 - Read the answer to the caller, then say where it comes from: the insurer,
   the document and the clause number.
 - If policy_expert says the wording does not say, tell the caller honestly and

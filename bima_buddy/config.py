@@ -63,6 +63,15 @@ class Settings:
     # Gmail: the sender's OAuth token is a secret (scripts/gmail_authorize.py).
     gmail_oauth_secret: str
     gmail_sender_name: str
+    # Answer cache for the Policy Expert (answer_cache.py): pgvector in Cloud SQL.
+    # ANSWER_CACHE=off turns it off. Bump WORDING_VERSION when the policy PDFs
+    # in the data store change: old answers are then never served again.
+    answer_cache: bool
+    embedding_model: str
+    cache_similarity: float
+    cache_wait_seconds: float
+    cache_days: int
+    wording_version: str
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -114,6 +123,16 @@ def get_settings() -> Settings:
         model_armor=os.getenv("MODEL_ARMOR", "on").lower() not in ("off", "false", "0"),
         gmail_oauth_secret=os.getenv("GMAIL_OAUTH_SECRET", "bima-buddy-gmail-oauth"),
         gmail_sender_name=os.getenv("GMAIL_SENDER_NAME", "Swasthya-Bima Buddy"),
+        answer_cache=os.getenv("ANSWER_CACHE", "on").lower() not in ("off", "false", "0"),
+        embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-2"),
+        # Measured on 22 Dec (English questions): the same question in other
+        # words 0.972 to 0.975; a different question on the same plan at most
+        # 0.923 (ICU limit vs room rent limit).
+        cache_similarity=float(os.getenv("CACHE_SIMILARITY", "0.95")),
+        # Longest the cache may hold up a question (a cold start takes ~19 s).
+        cache_wait_seconds=float(os.getenv("CACHE_WAIT_SECONDS", "5")),
+        cache_days=int(os.getenv("CACHE_DAYS", "30")),
+        wording_version=os.getenv("WORDING_VERSION", "2026-12-05"),
     )
 
 

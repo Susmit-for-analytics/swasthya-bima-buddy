@@ -8,6 +8,7 @@ process:
     gemini-4-hydrogen   supervisor, router and specialist agents (global)
     gemini-3.8-flash    e-card image extraction (global)
     gemini-4-carbon     LLM judge for evaluation runs only (global)
+    gemini-embedding-2  question embeddings for the answer cache (global)
 
 `enterprise=True` pins every call to Agent Platform (formerly Vertex AI),
 never the Gemini API. Model IDs and locations come from config.py.
@@ -19,7 +20,9 @@ connect() is the one place our code can add these hints.
 """
 
 import contextlib
+from functools import lru_cache
 
+from google import genai
 from google.adk.models import Gemini, LlmRequest
 from google.genai import types
 
@@ -76,3 +79,9 @@ def vision_model() -> Gemini:
     """Gemini 3.8 Flash on Agent Platform, for reading e-card photos."""
     s = get_settings()
     return Gemini(model=s.vision_model, client_kwargs=_agent_platform(s.text_location))
+
+
+@lru_cache
+def embedding_client() -> genai.Client:
+    """google-genai client on Agent Platform for embeddings (answer_cache.py)."""
+    return genai.Client(**_agent_platform(get_settings().text_location))
