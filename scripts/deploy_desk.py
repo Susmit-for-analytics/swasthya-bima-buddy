@@ -48,7 +48,10 @@ def main() -> None:
         "--service-name", "bima-claims-desk",
         "--no-agent-identity",
         "--service-account", f"bima-buddy-sa@{project}.iam.gserviceaccount.com",
-        "--update-env-vars", f"GOOGLE_CLOUD_PROJECT={project},GOOGLE_GENAI_USE_ENTERPRISE=true",
+        # DB_INSTANCE in full: Agent Runtime gives the container the project
+        # NUMBER, and a Cloud SQL connection name needs the project ID.
+        "--update-env-vars", f"GOOGLE_CLOUD_PROJECT={project},GOOGLE_GENAI_USE_ENTERPRISE=true,"
+        f"DB_INSTANCE={project}:us-central1:bima-buddy-sql-instance",
         "--no-confirm-project",
         *sys.argv[1:],
     ]

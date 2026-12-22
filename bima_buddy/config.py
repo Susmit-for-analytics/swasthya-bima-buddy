@@ -125,10 +125,10 @@ def get_settings() -> Settings:
         gmail_sender_name=os.getenv("GMAIL_SENDER_NAME", "Swasthya-Bima Buddy"),
         answer_cache=os.getenv("ANSWER_CACHE", "on").lower() not in ("off", "false", "0"),
         embedding_model=os.getenv("EMBEDDING_MODEL", "gemini-embedding-2"),
-        # Measured on 22 Dec (English questions): the same question in other
-        # words 0.972 to 0.975; a different question on the same plan at most
-        # 0.923 (ICU limit vs room rent limit).
-        cache_similarity=float(os.getenv("CACHE_SIMILARITY", "0.95")),
+        # Measured on 22 Dec (English, the question without the plan): the same
+        # question in other words 0.919 to 0.963; a different question at most
+        # 0.812 ("room rent limit and co-pay?" vs "room rent limit?").
+        cache_similarity=float(os.getenv("CACHE_SIMILARITY", "0.90")),
         # Longest the cache may hold up a question (a cold start takes ~19 s).
         cache_wait_seconds=float(os.getenv("CACHE_WAIT_SECONDS", "5")),
         cache_days=int(os.getenv("CACHE_DAYS", "30")),

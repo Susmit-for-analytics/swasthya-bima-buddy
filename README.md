@@ -135,7 +135,7 @@ AI), never an API key; each is pinned in `bima_buddy/models.py`.
 | **Gemini 4 Hydrogen** | global | the Policy Expert (searches the wordings, answers with the clause in the caller's language), the Claims Desk supervisor, the Insights agent | strong reasoning over long legal text and tool use; thinking set to LOW for speed |
 | **Gemini 3.8 Flash** | global | reading the e-card photo into fields with a confidence per field (structured output) | fast and accurate vision at low cost |
 | **Gemini 4 Carbon** | global | reserved as the judge for an ADK evaluation set | not used in the prototype yet |
-| **gemini-embedding-2** | global | turns each policy question into a vector for the answer cache (Cloud SQL, pgvector) | multilingual; the same question in other words scores 0.97, a different one at most 0.92 |
+| **gemini-embedding-2** | global | turns each policy question into a vector for the answer cache (Cloud SQL, pgvector) | multilingual; the same question in other words scores 0.92 to 0.96, a different one at most 0.81 |
 
 The money is never computed by a model: `tools/estimator.py` applies the
 room-rent cap, proportionate deduction and co-pay in code.

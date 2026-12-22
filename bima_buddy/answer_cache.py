@@ -11,16 +11,25 @@ How a question is matched:
   1. The request must say the reply language ("Reply in Hindi. ...") and
      name exactly one of the plans in the data store (PLANS). Otherwise the
      cache is not used and the Policy Expert answers as usual.
-  2. The question is turned into a vector (gemini-embedding-2, 768 numbers)
-     and compared with saved questions of the SAME plan, the SAME reply
-     language and the SAME wording version, saved in the last 30 days.
-  3. Cosine similarity >= 0.95 is a hit. Measured on 22 Dec against "Care
-     Supreme: room rent limit?": the same question in other English words
-     0.972 to 0.975; in Hinglish 0.932; the closest different question (ICU
-     limit) 0.923; co-pay, cataract, cosmetic surgery 0.854 to 0.883. So the
+  2. The question alone (after "<insurer plan>:") is turned into a vector
+     (gemini-embedding-2, 768 numbers) and compared with saved questions of
+     the SAME plan, the SAME reply language and the SAME wording version,
+     saved in the last 30 days. The plan is left out of the vector: it is
+     already an exact filter, and the voice agent and the desk write it
+     differently ("Care Health Insurance Ltd, Care Supreme" vs "Care Health
+     Insurance Care Supreme"); with it in, unrelated questions scored as
+     high as the same question asked again.
+  3. Cosine similarity >= 0.90 is a hit. Measured on 22 Dec against "room
+     rent limit?": the same question in other English words 0.919 to 0.963;
+     the closest different question ("room rent limit and co-pay?") 0.812;
+     ICU limit 0.745; co-pay, cataract, cosmetic surgery 0.63 to 0.67. So the
      voice agent and the desk write the question in short English (only the
      answer is in the caller's language), and a Hinglish rewording is simply
      a miss: a miss costs a search, a wrong hit would give a wrong answer.
+
+An answer is shared between the voice app and the desk when the plan and
+the reply language match: a Hindi answer is never read to a Bengali caller,
+and the desk asks in English unless staff ask for Hindi or Bengali.
 
 The cache never holds a question up for more than CACHE_WAIT_SECONDS (5 s).
 The first lookup in a new process takes ~19 s (secret, Cloud SQL
@@ -106,8 +115,11 @@ def language_of(request: str) -> str | None:
 
 
 def question_of(request: str) -> str:
-    """The request without its "Reply in <language>." prefix."""
-    return re.sub(r"^\s*reply in \w+\s*[.:,]?\s*", "", request, flags=re.IGNORECASE).strip()
+    """The question alone: no "Reply in <language>." prefix and no "<insurer plan>:"."""
+    question = re.sub(r"^\s*reply in \w+\s*[.:,]?\s*", "", request, flags=re.IGNORECASE)
+    if ":" in question:
+        question = question.split(":", 1)[1]
+    return question.strip()
 
 
 def plan_of(request: str) -> str | None:

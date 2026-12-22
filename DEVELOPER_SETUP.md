@@ -3284,9 +3284,10 @@ few plans, and the answer comes from the same PDF every time.
 request "Reply in Hindi. Care Supreme: room rent limit?"
   1. reply language from the "Reply in ..." prefix     no prefix   -> no cache
   2. plan: exactly one of the 5 plans named            none or two -> no cache
-  3. question -> vector (gemini-embedding-2, 768 numbers, global, ~0.5 s)
+  3. the question alone, after "<insurer plan>:" -> vector
+     (gemini-embedding-2, 768 numbers, global, ~0.5 s)
   4. closest saved question, same plan + language + wording version, < 30 days
-     similarity >= 0.95  -> saved answer (no search, no Hydrogen call)
+     similarity >= 0.90  -> saved answer (no search, no Hydrogen call)
      otherwise           -> Policy Expert searches as usual; the answer is saved
                             in the background if it has a "Source:" line
   the cache may hold a question up for at most 5 s, then the search starts
@@ -3306,28 +3307,39 @@ request "Reply in Hindi. Care Supreme: room rent limit?"
 
 `gemini-embedding-2` answers at location `global`, like the other text
 models (`gemini-embedding-001` only in us-central1). It takes one text per
-call (a list is treated as one input). Similarity of each question to
-"Care Supreme: room rent limit?" (cosine, task type `SEMANTIC_SIMILARITY`):
+call (a list is treated as one input). Cosine similarity (task type
+`SEMANTIC_SIMILARITY`) to "room rent limit?", with and without the plan in
+the text:
 
-| Question | Similarity | |
-|---|---|---|
-| Care Supreme: is there any limit on room rent? | 0.975 | same question |
-| Care Supreme: room rent cap per day? | 0.974 | same question |
-| Care Supreme: what is the room rent limit? | 0.972 | same question |
-| Care Supreme: room rent limit kya hai? (Hinglish) | 0.932 | same question |
-| Care Supreme: ICU limit? | 0.923 | different |
-| Care Supreme: which room category is allowed? | 0.901 | different |
-| Care Supreme: waiting period for cataract? | 0.883 | different |
-| Care Supreme: co-pay? | 0.866 | different |
-| Care Supreme: is cosmetic surgery covered? | 0.854 | different |
-| SBI Retail Health: room rent limit? | 0.828 | other plan |
+| Question | with "Care Supreme: " | question alone | |
+|---|---|---|---|
+| what is the room rent limit? | 0.972 | 0.963 | same |
+| is there any limit on room rent? | 0.975 | 0.955 | same |
+| room rent limit per day? | 0.984 | 0.951 | same |
+| room rent cap per day? | 0.974 | 0.919 | same |
+| room rent limit and co-pay? | **0.947** | 0.812 | different |
+| ICU limit? | 0.923 | 0.745 | different |
+| which room category is allowed? | 0.901 | 0.773 | different |
+| co-pay? | 0.866 | 0.665 | different |
+| waiting period for cataract? | 0.883 | 0.655 | different |
+| is cosmetic surgery covered? | 0.854 | 0.629 | different |
 
-So: **0.95**, and the question in English. Mixed-language rewordings score
-lower (a Hindi wording of the room-rent question scored 0.876, below the ICU
-question), so both prompts now say: write the question itself in short
-English; the answer still comes in the caller's language. A miss only costs
-a search; a wrong hit would read out the wrong clause. Plan and language are
-exact filters, not left to the vector.
+With the plan in the text, the shared plan words lift every question, and
+when the two agents write the plan differently ("Care Health Insurance Ltd,
+Care Supreme" on voice, "Care Health Insurance Care Supreme" on the desk)
+"room rent limit and co-pay?" scored 0.952: a wrong hit at 0.95. With the
+question alone the gap is about 0.1. So: **the question alone, threshold
+0.90**; plan and language are exact filters, not left to the vector.
+
+The question is written in English: a Hindi wording of the room-rent
+question scored 0.876 (with the plan), so both prompts now say: write the
+question itself in short English; the answer still comes in the caller's
+language. A miss only costs a search; a wrong hit would read out the wrong
+clause.
+
+**Shared between voice and desk** when plan and reply language match. A
+Hindi answer is never read to a Bengali caller or an English desk user, so a
+Hindi voice question and an English desk question are saved separately.
 
 ### Step 2: the code
 
@@ -3348,7 +3360,7 @@ exact filters, not left to the vector.
 - One log line per lookup, no words:
   `{"answer_cache": "hit"|"miss"|"stored"|"too_slow"|"error", "plan", "language", "similarity", "ms"}`.
 - Settings in `config.py`: `ANSWER_CACHE` (on/off), `EMBEDDING_MODEL`,
-  `CACHE_SIMILARITY` (0.95), `CACHE_WAIT_SECONDS` (5), `CACHE_DAYS` (30) and
+  `CACHE_SIMILARITY` (0.90), `CACHE_WAIT_SECONDS` (5), `CACHE_DAYS` (30) and
   `WORDING_VERSION`. **Change `WORDING_VERSION` when the PDFs in the data
   store change**: the old answers are then never served again.
 - The hand-off triggers still work on a cached answer ("Coverage: not
@@ -3372,7 +3384,32 @@ Result (22 Dec, from Kolkata, all three in one process):
 
 Earlier runs in the same check: "ICU limit?" missed at 0.907 (no wrong
 hit); "Reply in Bengali ... room rent limit?" missed because only a Hindi
-answer was saved.
+answer was saved. (Those runs embedded the plan with the question and used
+0.95; see the fix below.)
+
+**Fix after the first push (22 Dec).** The logs showed two things:
+1. **Desk: every Cloud SQL call failed**, the cache and the hand-off queue
+   alike: `Server certificate had CN 'PROJECT_ID:bima-buddy-sql-instance',
+   expected 'PROJECT_NUMBER:bima-buddy-sql-instance'`. Agent Runtime gives
+   the container the project number, and `config.py` built the Cloud SQL
+   connection name from it; Secret Manager, Agent Search and Model Armor
+   accept either, Cloud SQL does not. `scripts/deploy_desk.py` now sets
+   `DB_INSTANCE=PROJECT_ID:us-central1:bima-buddy-sql-instance`.
+2. **The plan in the vector** made the voice and desk wordings drift (table
+   above). Now only the question is embedded, threshold 0.90. Check, voice
+   wording then desk wording, in one process:
+
+| Ask | Cache | Time |
+|---|---|---|
+| "Care Health Insurance Ltd, Care Supreme: room rent limit?" | cold -> searched, saved | 15.0 s |
+| "Care Health Insurance Care Supreme: is there any cap on room rent?" | **hit**, 0.937 | **4.9 s** |
+| "Care Health Insurance Care Supreme: room rent limit and co-pay?" | miss, 0.812 (a different question) | 9.1 s |
+
+The old rows were embedded with the plan, so the cache was cleared
+(`python scripts/answer_cache.py clear`); clear it again after the push.
+
+On Cloud Run the first push already showed the lookup's real time next to
+the database: **125 to 1132 ms** (vs ~3.5 s from India).
 
 The 4.9 s hit is two Cloud SQL round trips from India to us-central1 (open
 the connection ~2 s, query + hit counter ~1 s) plus the embedding. Cloud Run

@@ -69,7 +69,10 @@ def test_reply_language_is_read_from_the_prefix():
     assert language_of("Reply in Bengali. ICICI AdvantEdge: co-pay?") == "Bengali"
     assert language_of("reply in hinglish: SBI room rent?") == "Hinglish"
     assert language_of("Care Supreme: room rent?") is None  # no prefix, no cache
-    assert question_of(ASK) == "Care Supreme: room rent limit kya hai?"
+    assert question_of(ASK) == "room rent limit kya hai?"
+    # The plan is an exact filter, so it is left out of the question (and its vector).
+    assert question_of("Reply in English. Care Health Insurance Ltd, Care Supreme: co-pay?") == "co-pay?"
+    assert question_of("Reply in English. co-pay in Care Supreme?") == "co-pay in Care Supreme?"
 
 
 def test_exactly_one_plan_must_be_named():
@@ -92,7 +95,7 @@ def test_first_ask_is_saved_and_second_ask_is_a_hit(fake_db):
     assert _ask_and_answer(ASK, _reply(ANSWER)) is None  # miss: the agent searches
     assert len(fake_db) == 1
     assert fake_db[0]["plan"] == "care_supreme" and fake_db[0]["language"] == "Hindi"
-    assert fake_db[0]["question"] == "Care Supreme: room rent limit kya hai?"
+    assert fake_db[0]["question"] == "room rent limit kya hai?"
 
     hit = asyncio.run(answer_cache.answer_from_cache(_ctx("Reply in Hindi. Care Supreme ka room rent kitna?")))
     assert hit.role == "model" and hit.parts[0].text == ANSWER
