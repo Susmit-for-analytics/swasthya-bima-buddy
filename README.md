@@ -169,7 +169,7 @@ defined terms stay in English; the explanation is in the caller's language.
 |---|---|
 | **Google ADK 2.16** (Python) | `LlmAgent`s, `AgentTool`, callbacks (spoken-yes gate, hand-off triggers, chat upload), plugins (voice trace, Model Armor), `adk web` as the customer UI |
 | **Gemini Enterprise Agent Platform** | all four models; **Agent Runtime** hosts the Claims Desk |
-| **Gemini Enterprise app** | the Claims Desk registered for staff (ADK mode): queue, pre-auth cards, insights |
+| **Gemini Enterprise app** | the Claims Desk registered for staff twice: ADK mode (Agent Runtime) and A2A mode (Cloud Run), where pre-auth drafts are **A2UI cards** with the officer's name, a note box and Approve / Return buttons; a click records the decision without the model |
 | **A2A protocol** | the voice agent asks the Claims Desk what happened with the family's requests (callback picked up by which officer, pre-auth decision and note): one `message/send` to a read-only `case_status` agent that gets only the conversation's session ID, never the staff tools |
 | **Agent Search** (Vertex AI Search) | the policy wording data store behind the Policy Expert |
 | **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup; every voice conversation saved with ADK's `DatabaseSessionService` (survives restarts, joined to the claim it led to; photos not kept, idle ones deleted after 30 days) |
@@ -253,7 +253,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **175 unit tests** (no model calls) run on every push before deploying.
+- **183 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -381,7 +381,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 175 tests, no model calls
+pytest tests -q                                       # 183 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
@@ -411,8 +411,6 @@ Runtime setup is in [DEVELOPER_SETUP.md](DEVELOPER_SETUP.md), step by step.
 
 **Next.**
 - RAG Engine for PDFs the family uploads (their own policy schedule).
-- A2UI cards in Gemini Enterprise (pre-auth card with Approve / Return
-  buttons), with the desk registered over A2A.
 - SMS for the checklist, ADK evaluation sets in Hindi, Bengali and English
   with Gemini 4 Carbon as the judge, and tuned voice detection for louder
   wards.

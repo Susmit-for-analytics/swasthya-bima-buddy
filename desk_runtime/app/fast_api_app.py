@@ -34,7 +34,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 
 from app.app_utils import services
-from app.app_utils.a2a import attach_a2a_routes
+from app.app_utils.a2a import _default_capabilities, attach_a2a_routes
 from app.app_utils.reasoning_engine_adapter import attach_reasoning_engine_routes
 
 otel_to_cloud = os.environ.get("GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY", "").lower() in ("true", "1")
@@ -55,12 +55,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.runner = runner
     app.state.agent_app_name = adk_app.name
+
+    # With A2UI_CARDS=true (Cloud Run, bima-desk-a2a) the card advertises A2UI
+    # v0.9 and pre-auth drafts go out as cards with buttons (claims_desk/cards.py).
+    from google.adk.a2a.executor.config import A2aAgentExecutorConfig
+
+    from bima_buddy.config import get_settings
+    from claims_desk.cards import a2ui_extension, with_a2ui_cards
+
+    capabilities, executor_config = None, None
+    if get_settings().a2ui_cards:
+        capabilities = _default_capabilities()
+        capabilities.extensions.append(a2ui_extension())
+        executor_config = A2aAgentExecutorConfig(gen_ai_part_converter=with_a2ui_cards)
     await attach_a2a_routes(
         app,
         agent=root_agent,
         runner=runner,
         task_store=InMemoryTaskStore(),
         rpc_path=f"/a2a/{adk_app.name}",
+        capabilities=capabilities,
+        executor_config=executor_config,
     )
 
     # The family's voice agent asks this one (read-only, no model). Its runs

@@ -75,6 +75,9 @@ class Settings:
     # The Claims Desk on Cloud Run (bima-desk-a2a), asked over A2A for a
     # family's case status (tools/case_status.py). deploy.sh sets it.
     desk_a2a_url: str | None
+    # The desk on Cloud Run sends pre-auth drafts as A2UI cards with buttons
+    # (claims_desk/cards.py); Gemini Enterprise draws them over A2A only.
+    a2ui_cards: bool
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -137,6 +140,7 @@ def get_settings() -> Settings:
         cache_days=int(os.getenv("CACHE_DAYS", "30")),
         wording_version=os.getenv("WORDING_VERSION", "2026-12-05"),
         desk_a2a_url=os.getenv("DESK_A2A_URL") or None,
+        a2ui_cards=os.getenv("A2UI_CARDS", "false").lower() == "true",
     )
 
 

@@ -46,6 +46,10 @@ What you can do
   doctor's admission note needed; a room-rent limit marked "assumed" must
   be checked in the policy before approving). End with the two actions:
   **Approve and submit to TPA** · **Return to family (say why)**.
+  If the result has an `a2ui` field, the app already shows each draft as a
+  card with the officer's name, a note box and Approve / Return buttons: do
+  not repeat the table or the actions; write only the draft number and
+  "Check before approving:" points. Never copy the `a2ui` field.
 - Decide (review_preauth): only when the staff member says so. "approve"
   marks it submitted to the TPA; "return" needs a note for the family (they
   hear it from Buddy). Ask for the officer's name if you do not have it.

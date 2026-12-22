@@ -35,6 +35,7 @@ from a2a.server.tasks import TaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentExtension, AgentInterface
 from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from google.adk.a2a.executor.a2a_agent_executor import A2aAgentExecutor
+from google.adk.a2a.executor.config import A2aAgentExecutorConfig
 from google.adk.a2a.utils.agent_card_builder import AgentCardBuilder
 
 if TYPE_CHECKING:
@@ -119,6 +120,7 @@ async def attach_a2a_routes(
     capabilities: AgentCapabilities | None = None,
     agent_version: str | None = None,
     app_url: str | None = None,
+    executor_config: A2aAgentExecutorConfig | None = None,
 ) -> None:
     """Register A2A routes (JSON-RPC + agent-card endpoints) under ``rpc_path``.
 
@@ -126,7 +128,8 @@ async def attach_a2a_routes(
     The ``runner`` should share the session/artifact/memory services with the
     standard ADK path. ``capabilities``, ``agent_version``, and ``app_url``
     override their defaults (streaming + ADK extension, ``AGENT_VERSION``,
-    ``APP_URL``). Call once per app — typically in a FastAPI ``lifespan``, since
+    ``APP_URL``). ``executor_config`` sets ADK's A2A converters (the desk uses it
+    to send A2UI cards). Call once per app — typically in a FastAPI ``lifespan``, since
     the card is built asynchronously; repeated calls register duplicate routes.
     """
     resolved_app_url = _resolve_app_url(app_url)
@@ -144,7 +147,7 @@ async def attach_a2a_routes(
     agent_card = _add_v0_3_compat_interface(agent_card)
 
     request_handler = DefaultRequestHandler(
-        agent_executor=A2aAgentExecutor(runner=runner, force_new_version=True),
+        agent_executor=A2aAgentExecutor(runner=runner, config=executor_config, force_new_version=True),
         task_store=task_store,
         agent_card=agent_card,
     )

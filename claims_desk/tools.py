@@ -7,8 +7,11 @@ moment Buddy saves it.
 """
 
 from bima_buddy import db
+from bima_buddy.config import get_settings
 from bima_buddy.tools.claims import IST
 from bima_buddy.tools.preauth import rupees as _rupees
+
+from .cards import preauth_cards
 
 # What desk staff say -> the hand-off status it moves to (see db.HANDOFF_MOVES).
 ACTIONS = {"assign": "assigned", "called_back": "called_back", "close": "closed"}
@@ -176,7 +179,11 @@ async def preauth_drafts(status: str = "draft", limit: int = 10) -> dict:
                 "review_note": d["review_note"],
             }
         )
-    return {"status": "success", "count": len(drafts), "drafts": drafts}
+    # Gemini Enterprise (A2A) draws these as cards with buttons (claims_desk/cards.py).
+    result = {"status": "success", "count": len(drafts), "drafts": drafts}
+    if get_settings().a2ui_cards:
+        result["a2ui"] = preauth_cards(drafts)
+    return result
 
 
 async def review_preauth(draft: str, action: str, officer: str, note: str = "") -> dict:

@@ -31,6 +31,7 @@ from bima_buddy.models import reasoning_model
 from bima_buddy.policy_expert import policy_expert
 from bima_buddy.tools import estimate_out_of_pocket
 
+from .cards import on_card_action
 from .insights import insights_agent
 from .prompts import CLAIMS_DESK_INSTRUCTION
 from .tools import open_handoffs, preauth_drafts, recent_claims, review_preauth, update_handoff
@@ -46,6 +47,8 @@ root_agent = LlmAgent(
         "for insurers from anonymised conversations."
     ),
     instruction=CLAIMS_DESK_INSTRUCTION,
+    # A2UI button clicks (Approve / Return) run without the model.
+    before_agent_callback=on_card_action,
     tools=[
         open_handoffs,
         update_handoff,

@@ -43,6 +43,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 21. [Answer cache: a policy question is searched once (pgvector)](#answer-cache-a-policy-question-is-searched-once-pgvector)
 22. [Conversations saved in Cloud SQL (ADK sessions)](#conversations-saved-in-cloud-sql-adk-sessions)
 23. [The voice agent asks the Claims Desk over A2A (step 4a)](#the-voice-agent-asks-the-claims-desk-over-a2a-step-4a)
+24. [Pre-auth cards with buttons in Gemini Enterprise (A2UI, step 4b)](#pre-auth-cards-with-buttons-in-gemini-enterprise-a2ui-step-4b)
 
 ## Files
 
@@ -3889,3 +3890,115 @@ What the Gemini Enterprise docs say (checked 22 Dec):
 Plan: the cards are built **in code from the database rows** (pre-auth card
 with Approve / Return, callback queue), not written by the model; the button
 action goes to the same `review_preauth` / `update_handoff` code as today.
+
+---
+
+## Pre-auth cards with buttons in Gemini Enterprise (A2UI, step 4b)
+
+**What.** In Gemini Enterprise, "Show the pre-auth drafts waiting for the
+desk" now shows each draft as a **card**: the details, a box for the
+officer's name, a box for the note to the family, and two buttons, **Approve:
+submit to TPA** and **Return to family**. A click records the decision at
+once, without the model.
+
+**Why.** Gemini Enterprise in ADK mode only shows text: the officer had to
+type "Approve PA-2003, I'm Officer A. Sen". A2UI is Google's open format for
+agent UI, and Gemini Enterprise renders it (v0.8 and v0.9) **only for agents
+registered over A2A**. That is why the desk on Cloud Run serves A2A (step 4a).
+
+### Decisions
+- **Cards are built in code from the database rows** (`claims_desk/cards.py`),
+  never written by the model: always valid, always the real numbers.
+- **A click runs the same code as a typed request** (`review_preauth`): the
+  officer's name is required, a return needs a note, and a draft can be
+  decided only once (lifecycle in the database). It is handled by a
+  `before_agent_callback` with no model call, so it is fast, and a click
+  cannot be prompt-injected.
+- **Cards only on the A2A desk** (`A2UI_CARDS=true` on `bima-desk-a2a`). The
+  Agent Runtime desk (ADK registration) is unchanged and keeps the text card.
+- **Both stay registered** in the Gemini Enterprise app: "Bima Claims Desk"
+  (ADK, Agent Runtime) and "Bima Claims Desk (cards)" (A2A, Cloud Run).
+- No new package: the messages are plain dicts in A2UI v0.9 (checked against
+  the spec's `server_to_client.json` / `client_to_server.json` and Gemini
+  Enterprise's catalog); the official Python SDK (`a2ui-a2a`) was read, not
+  installed.
+
+### Steps
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Read the A2UI v0.9 spec (a2ui.org/specification/v0_9), Gemini Enterprise's catalog (`gemini_enterprise_composite_catalog.json`: Card, Column, Row, Text, TextField, Button, Divider used) and the `a2ui-a2a` / `a2ui-adk` 0.5.0 source (MIME type, how ADK events become A2UI parts) | done |
+| 2 | Read ADK 2.16: `A2aAgentExecutorConfig(gen_ai_part_converter=...)` changes how ADK parts become A2A parts; an incoming A2A data part reaches the agent as a text blob in `<a2a_datapart_json>` tags | done |
+| 3 | `claims_desk/cards.py`: `preauth_card`, `with_a2ui_cards`, `card_action`, `on_card_action`, `a2ui_extension` | done |
+| 4 | `preauth_drafts` adds `a2ui` when `A2UI_CARDS=true`; prompt: do not repeat what the cards show; agent: `before_agent_callback=on_card_action` | done |
+| 5 | Desk server: `/a2a/app` card advertises the A2UI v0.9 extension, executor uses the converter; `attach_a2a_routes(executor_config=...)` | done |
+| 6 | `tests/test_cards.py` (8 tests); local desk end to end over A2A | done |
+| 7 | Push, register "Bima Claims Desk (cards)" over A2A, `run.invoker` for Gemini Enterprise, test | to do (user) |
+
+### Files changed
+
+| File | Change |
+|---|---|
+| `claims_desk/cards.py` (new) | `preauth_card(draft)`: `createSurface` (new surface ID each time, Gemini Enterprise catalog), `updateComponents` (root Card -> Column: title, 6 detail lines, divider; for a draft: TextFields bound to `/officer` and `/note`, a Row with the two Buttons whose action context is `{draft, officer: {path: /officer}, note: {path: /note}}`; for a decided draft: who decided and the note), `updateDataModel` (empty boxes). `preauth_cards`: at most 5. `with_a2ui_cards(part)`: a tool result with `a2ui` -> one A2A data part per message, `mimeType: application/json+a2ui`; anything else -> ADK's default converter. `card_action`: finds `{"action": ...}` in a text part or ADK's data-part blob. `on_card_action`: `approve_preauth` / `return_preauth` -> `review_preauth(...)` -> one line ("PA-2003 approved by A. Sen: submitted to the TPA / insurer.", or "not changed: <reason>") |
+| `claims_desk/tools.py` | `preauth_drafts` adds `"a2ui": preauth_cards(drafts)` when `A2UI_CARDS` is on |
+| `claims_desk/agent.py` | `before_agent_callback=on_card_action` |
+| `claims_desk/prompts.py` | if the result has `a2ui`: no table, no actions, only the draft number and "Check before approving:"; never copy `a2ui` |
+| `bima_buddy/config.py` | `a2ui_cards` from `A2UI_CARDS` (default false) |
+| `desk_runtime/app/app_utils/a2a.py` | `attach_a2a_routes(..., executor_config=None)` passed to `A2aAgentExecutor` |
+| `desk_runtime/app/fast_api_app.py` | with `A2UI_CARDS`: capabilities = default + `a2ui_extension()`, executor config with `with_a2ui_cards` |
+| `scripts/deploy_desk_a2a.sh` | `A2UI_CARDS=true` |
+| `tests/test_cards.py` (new) | card is valid v0.9 (one root, unique IDs, every child exists, only catalog components, button contexts); decided draft has no buttons; new surface each time, max 5; tool result -> A2UI parts, text untouched; click read from ADK's blob, ordinary text ignored; clicks call `review_preauth` (approve, return, empty name and missing note refused, typed text left to the model); cards only with `A2UI_CARDS`; agent has the callback |
+
+### How it works
+
+```
+staff (Gemini Enterprise): "Show the pre-auth drafts waiting for the desk"
+  -> A2A message/send -> bima-desk-a2a /a2a/app -> Hydrogen calls preauth_drafts
+  <- tool result {"drafts": [...], "a2ui": [createSurface, updateComponents, updateDataModel] x n}
+  -> with_a2ui_cards: the a2ui messages go out as A2A data parts (application/json+a2ui)
+  <- Gemini Enterprise draws one card per draft; the model's text adds "Check before approving"
+
+officer types a name (and a note), clicks Approve
+  -> A2A message with {"version":"v0.9","action":{"name":"approve_preauth",
+       "context":{"draft":"PA-2003","officer":"A. Sen","note":""}, ...}}
+  -> on_card_action (no model) -> review_preauth -> Cloud SQL: draft -> submitted
+  <- "PA-2003 approved by A. Sen: submitted to the TPA / insurer."
+  -> the family hears it from Buddy (check_case_status, step 4a)
+```
+
+### Checks (local, 22 Dec)
+
+Desk run locally with `A2UI_CARDS=true` on the real Cloud SQL and Gemini 4 Hydrogen:
+
+| Check | Result |
+|---|---|
+| `/a2a/app` agent card | `capabilities.extensions` has `https://a2ui.org/a2a-extension/a2ui/v0.9` with the Gemini Enterprise catalog; `protocolVersion` 0.3 |
+| "Show the pre-auth drafts waiting for the desk" | 36.7 s (from India): **12 A2UI parts = 4 cards** (PA-2008, PA-2007, PA-2006, PA-2005; 17 components each) + text with only the draft numbers and "Check before approving" points (for example "verify whether this duplicates PA-2005: same patient and hospital, one day apart") |
+| Click "Approve" on PA-2002 (already returned) | 5.8 s, no model: "PA-2002 not changed: PA-2002 is 'returned': it cannot move to 'submitted'." Nothing changed |
+| `pytest tests -q` | 183 passed |
+
+### Deploy, register and test
+
+1. Push: the workflow redeploys `bima-desk-a2a` with `A2UI_CARDS=true`.
+2. Let Gemini Enterprise call the private desk:
+
+```
+gcloud run services add-iam-policy-binding bima-desk-a2a --region us-central1 ^
+  --member serviceAccount:service-PROJECT_NUMBER@gcp-sa-discoveryengine.iam.gserviceaccount.com --role roles/run.invoker
+```
+
+3. Register it in the Gemini Enterprise app over A2A (the ADK registration stays):
+
+```
+agents-cli publish gemini-enterprise --registration-type a2a --deployment-target cloud_run ^
+  --agent-card-url https://bima-desk-a2a-HASH-uc.a.run.app/a2a/app/.well-known/agent-card.json ^
+  --gemini-enterprise-app-id projects/PROJECT_NUMBER/locations/global/collections/default_collection/engines/GE_APP_ID ^
+  --project-number PROJECT_NUMBER --display-name "Bima Claims Desk (cards)"
+```
+
+4. In Gemini Enterprise, open "Bima Claims Desk (cards)":
+   "Show the pre-auth drafts waiting for the desk" -> cards. Type a name,
+   click Approve on one test draft -> one line back. Then ask Buddy on a call
+   "pre-auth ka kya hua?" -> "submitted to the TPA".
+
+**Result:** to fill in after the test.
