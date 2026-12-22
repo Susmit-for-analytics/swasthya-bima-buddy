@@ -26,9 +26,6 @@ here is used: the model reads the same tool result as text.
 import json
 import uuid
 
-from a2a.types import AgentExtension
-from google.adk.a2a import _compat
-from google.adk.a2a.converters.part_converter import convert_genai_part_to_a2a_part
 from google.adk.agents.callback_context import CallbackContext
 from google.genai import types
 
@@ -42,8 +39,12 @@ MAX_CARDS = 5
 CARD_ACTIONS = {"approve_preauth": "approve", "return_preauth": "return"}
 
 
-def a2ui_extension() -> AgentExtension:
+def a2ui_extension():
     """The agent-card entry that tells Gemini Enterprise the desk can send A2UI v0.9."""
+    # a2a-sdk is installed in the desk container (desk_runtime/requirements.txt),
+    # not with the voice app, so the A2A imports are here, not at the top.
+    from a2a.types import AgentExtension
+
     return AgentExtension(
         uri=A2UI_EXTENSION_URI,
         description="Ability to render A2UI v0.9",
@@ -131,6 +132,9 @@ def preauth_cards(drafts: list[dict]) -> list[dict]:
 
 def with_a2ui_cards(part: types.Part):
     """A2A part converter: a tool result with "a2ui" becomes A2UI data parts."""
+    from google.adk.a2a import _compat
+    from google.adk.a2a.converters.part_converter import convert_genai_part_to_a2a_part
+
     response = part.function_response.response if part.function_response else None
     if isinstance(response, dict) and response.get("a2ui"):
         return [

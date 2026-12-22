@@ -3977,6 +3977,13 @@ Desk run locally with `A2UI_CARDS=true` on the real Cloud SQL and Gemini 4 Hydro
 | Click "Approve" on PA-2002 (already returned) | 5.8 s, no model: "PA-2002 not changed: PA-2002 is 'returned': it cannot move to 'submitted'." Nothing changed |
 | `pytest tests -q` | 183 passed |
 
+First push: GitHub Actions failed at collection, "No module named 'a2a'" in
+5 test files. The runner installs the voice app's requirements, and `a2a-sdk`
+is only in the desk container. Fix: `cards.py` imports the A2A modules inside
+the two functions that need them (the desk agent imports without them), and
+`requirements-dev.txt` adds `a2a-sdk>=1.0,<2` for the card tests. Checked
+with `a2a` hidden: the 37 desk tests pass.
+
 ### Deploy, register and test
 
 1. Push: the workflow redeploys `bima-desk-a2a` with `A2UI_CARDS=true`.
