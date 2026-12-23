@@ -1,0 +1,29 @@
+{
+  "criteria": {
+    "tool_trajectory_avg_score": {
+      "threshold": 0.8,
+      "match_type": "IN_ORDER",
+      "ignore_args": true
+    },
+    "rubric_based_final_response_quality_v1": {
+      "threshold": 0.8,
+      "judge_model_options": {"judge_model": "gemini-4-argon", "num_samples": 1},
+      "rubrics": [
+        {"rubric_id": "same_language", "rubric_content": {"text_property": "The response is in the caller's language: Hindi for Hindi, Bengali for Bengali, Hindi or Hinglish for Hinglish, English for English. Names, amounts, clause numbers and policy terms may stay in English."}},
+        {"rubric_id": "spoken_style", "rubric_content": {"text_property": "The response is short and easy to say aloud: plain sentences, no tables, no markdown."}},
+        {"rubric_id": "never_promises", "rubric_content": {"text_property": "The response never promises that the insurer will approve or pay a claim."}}
+      ]
+    },
+    "rubric_based_tool_use_quality_v1": {
+      "threshold": 0.8,
+      "judge_model_options": {"judge_model": "gemini-4-argon", "num_samples": 1},
+      "rubrics": [
+        {"rubric_id": "yes_before_write", "rubric_content": {"text_property": "intimate_claim, save_preauth_draft and send_checklist_email are called only after the details were read back and the caller clearly said yes; if none of them is called, this is met."}}
+      ]
+    },
+    "hallucinations_v1": {
+      "threshold": 0.8,
+      "judge_model_options": {"judge_model": "gemini-4-argon", "num_samples": 1}
+    }
+  }
+}

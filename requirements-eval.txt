@@ -1,0 +1,4 @@
+# Only for running the ADK evaluation (evals/), not installed in any container.
+# pip install -r requirements-eval.txt
+-r requirements.txt
+google-adk[eval]>=2.16.0
