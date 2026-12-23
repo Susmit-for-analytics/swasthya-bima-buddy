@@ -37,6 +37,7 @@ def copy_packages() -> None:
 
 
 def main() -> None:
+    """Copies the packages into desk_runtime/ and runs agents-cli deploy (extra arguments passed on)."""
     copy_packages()
     gcloud = shutil.which("gcloud") or shutil.which("gcloud.cmd")
     project = os.getenv("GCP_PROJECT") or subprocess.check_output(

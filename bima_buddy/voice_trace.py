@@ -38,6 +38,7 @@ class VoiceTracePlugin(BasePlugin):
     """Logs voice turn timing (latency, barge-in); never changes an event."""
 
     def __init__(self, emit=print) -> None:
+        """emit: where each JSON line goes (print, so Cloud Run logs it)."""
         super().__init__(name="voice_trace")
         self._emit = emit
         self._heard: dict[str, str] = {}  # session -> caller's words so far (this utterance)
@@ -49,6 +50,7 @@ class VoiceTracePlugin(BasePlugin):
         self._emit(json.dumps(line, ensure_ascii=False), flush=True)
 
     async def on_event_callback(self, *, invocation_context: InvocationContext, event: Event) -> Event | None:
+        """Called by ADK for every event of a call; tracing errors are swallowed."""
         try:
             self._trace(invocation_context.session.id, event)
         except Exception:  # tracing must never break a call
@@ -56,6 +58,7 @@ class VoiceTracePlugin(BasePlugin):
         return None
 
     def _trace(self, session: str, event: Event) -> None:
+        """Turns one event into trace lines: speech start/end, the caller's and Buddy's words, audio, tools."""
         t = event.timestamp
         if event.voice_activity and event.voice_activity.voice_activity_type:
             kind = event.voice_activity.voice_activity_type.value  # ACTIVITY_START / ACTIVITY_END

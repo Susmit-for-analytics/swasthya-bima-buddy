@@ -6,9 +6,10 @@ process:
 
     gemini-3.8-live     voice-to-voice; Live models are regional (us-central1)
     gemini-4-hydrogen   supervisor, router and specialist agents (global)
-    gemini-3.8-flash    e-card image extraction (global)
-    gemini-4-carbon     LLM judge for evaluation runs only (global)
-    gemini-embedding-2  question embeddings for the answer cache (global)
+    gemini-3.8-flash    e-card image extraction; answers from the family's PDF (global)
+    gemini-embedding-2  vectors for the answer cache and the family's PDF chunks (global)
+
+The evaluation's judge (Gemini 4 Argon) is set in evals/voice_twin/test_config.json.
 
 `enterprise=True` pins every call to Agent Platform (formerly Vertex AI),
 never the Gemini API. Model IDs and locations come from config.py.
@@ -30,6 +31,7 @@ from .config import get_settings
 
 
 def _agent_platform(location: str) -> dict:
+    """Client settings that send a model's calls to Agent Platform in the given location."""
     kwargs = {"enterprise": True, "location": location}
     project = get_settings().project
     if project:

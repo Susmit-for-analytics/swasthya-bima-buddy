@@ -107,6 +107,7 @@ def turns_in_call(call: list[dict]) -> list[dict]:
 
 
 def to_rows(lines: list[dict]) -> list[dict]:
+    """Groups trace lines by session and call, and makes one row per caller turn."""
     by_session: dict[str, list[dict]] = {}
     for line in sorted(lines, key=lambda x: x["t"]):
         by_session.setdefault(line["session"], []).append(line)
@@ -119,6 +120,7 @@ def to_rows(lines: list[dict]) -> list[dict]:
 
 
 def summary(rows: list[dict]) -> str:
+    """A short text summary: turns, languages, reply latency and barge-ins."""
     def median(values):
         numbers = [float(v) for v in values if v != ""]
         return f"{statistics.median(numbers):.1f} s" if numbers else "-"
@@ -143,6 +145,7 @@ def summary(rows: list[dict]) -> str:
 
 
 def main() -> None:
+    """Reads the trace of the given sessions from Cloud Logging, prints the table and the summary."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--session", required=True, help="session IDs (or their start) from adk web, comma-separated")
     parser.add_argument("--since", default="24h", help="how far back to read Cloud Logging (default 24h)")

@@ -65,6 +65,7 @@ def same(field: str, read: str | None, true: str) -> bool:
 
 
 async def read_one(path: Path, truth: dict, gate: asyncio.Semaphore) -> dict:
+    """Reads one sample photo and compares every field with the answer key."""
     # Longest name first, so "x_heavy_blur" is not taken for condition "blur".
     card_name, condition = next(
         (path.stem[: -len(c) - 1], c)
@@ -100,6 +101,7 @@ async def read_one(path: Path, truth: dict, gate: asyncio.Semaphore) -> dict:
 
 
 def tables(rows: list[dict]) -> str:
+    """The accuracy table per photo condition, as Markdown."""
     by_condition = defaultdict(list)
     for row in rows:
         by_condition[row["condition"]].append(row)
@@ -151,6 +153,7 @@ def tables(rows: list[dict]) -> str:
 
 
 async def main() -> None:
+    """Reads every sample photo (a few at a time) and prints the accuracy tables."""
     truth_file = SAMPLES / "truth.json"
     if not truth_file.exists():
         sys.exit("No sample photos: run  python scripts/make_sample_ecards.py  first.")

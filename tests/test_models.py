@@ -13,7 +13,6 @@ def test_default_models_match_the_deck():
     assert s.live_model == "gemini-3.8-live"
     assert s.reasoning_model == "gemini-4-hydrogen"
     assert s.vision_model == "gemini-3.8-flash"
-    assert s.judge_model == "gemini-4-carbon"
 
 
 def test_live_model_is_on_agent_platform_regional():

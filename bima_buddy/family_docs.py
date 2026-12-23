@@ -100,6 +100,7 @@ _schema_ready: set[asyncio.AbstractEventLoop] = set()
 
 
 async def _connect():
+    """Opens a database connection; creates the family-document tables once per event loop."""
     conn = await db.connect()
     loop = asyncio.get_running_loop()
     if loop not in _schema_ready:
@@ -285,20 +286,6 @@ async def answer_from_document(question: str, language: str, passages: list[dict
     answer = (reply.text or NOT_FOUND).strip()
     _log("answer", found=answer != NOT_FOUND, ms=round((time.perf_counter() - started) * 1000))
     return answer
-
-
-async def documents_of(session_id: str) -> list[dict]:
-    """The files saved for a conversation: [{file_name, pages, chunks}]."""
-    conn = await _connect()
-    try:
-        rows = await conn.fetch(
-            "SELECT file_name, count(DISTINCT page) AS pages, count(*) AS chunks FROM family_doc_parents "
-            "WHERE session_id = $1 GROUP BY file_name ORDER BY file_name",
-            session_id,
-        )
-    finally:
-        await conn.close()
-    return [dict(r) for r in rows]
 
 
 async def purge(days: int) -> int:

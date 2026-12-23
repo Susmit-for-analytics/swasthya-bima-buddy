@@ -99,6 +99,7 @@ class CardField(BaseModel):
 
 
 class ECard(BaseModel):
+    """The fields Gemini reads from an e-card photo, each with a value and a confidence."""
     insurer: CardField = Field(description="Insurance company name.")
     plan_name: CardField = Field(description="Product or plan name, for example 'Care Supreme'.")
     policy_number: CardField

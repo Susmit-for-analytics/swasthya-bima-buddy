@@ -40,6 +40,7 @@ def text_of(content: dict | None) -> str:
 
 
 def tool_calls(invocation: dict) -> list[str]:
+    """The tools Buddy called in one turn, with their arguments, as code spans."""
     calls = []
     for event in (invocation.get("intermediate_data") or {}).get("invocation_events") or []:
         for part in (event.get("content") or {}).get("parts") or []:
@@ -59,6 +60,7 @@ def one_line(text: str) -> str:
 
 
 def report(result: dict) -> str:
+    """The whole Markdown report: summary table, then every case and turn."""
     order = [c["eval_id"] for c in json.loads(CASES.read_text(encoding="utf-8"))["eval_cases"]]
     cases = sorted(result["eval_case_results"], key=lambda c: order.index(c["eval_id"]) if c["eval_id"] in order else 99)
     judge = json.loads(CONFIG.read_text(encoding="utf-8"))["criteria"]["hallucinations_v1"]["judge_model_options"]["judge_model"]

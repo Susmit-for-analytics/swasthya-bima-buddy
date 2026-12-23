@@ -43,6 +43,7 @@ def _credentials():
 
 
 def bigquery_toolset() -> BigQueryToolset:
+    """The read-only BigQuery tools for the Insights agent: our dataset only, 1 GB per query."""
     settings = get_settings()
     return BigQueryToolset(
         tool_filter=INSIGHTS_TOOLS,

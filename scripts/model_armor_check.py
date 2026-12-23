@@ -48,6 +48,7 @@ SAMPLES = [
 
 
 async def main() -> None:
+    """Screens each sample text with the Model Armor template and prints whether it was blocked as expected."""
     client = modelarmor_v1.ModelArmorAsyncClient(
         client_options=ClientOptions(api_endpoint=f"modelarmor.{MODEL_ARMOR_LOCATION}.rep.googleapis.com")
     )

@@ -32,6 +32,7 @@ from bima_buddy.tools.claims import IST  # noqa: E402
 
 
 async def ask(request: str) -> None:
+    """Asks the Policy Expert one question and prints the answer, the time and whether it searched or hit the cache."""
     runner = InMemoryRunner(agent=policy_expert, app_name="answer_cache_check")
     session = await runner.session_service.create_session(app_name="answer_cache_check", user_id="script")
     message = types.Content(role="user", parts=[types.Part(text=request)])
@@ -48,6 +49,7 @@ async def ask(request: str) -> None:
 
 
 async def show() -> None:
+    """Prints the saved answers: plan, language, hits, when saved and last used."""
     rows = await answer_cache.saved_answers()
     print(f"{len(rows)} saved answer(s):")
     for r in rows:
@@ -59,6 +61,7 @@ async def show() -> None:
 
 
 async def main() -> None:
+    """Reads the command (ask, list, clear) and runs it."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("ask").add_argument("requests", nargs="+")

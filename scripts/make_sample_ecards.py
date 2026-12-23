@@ -179,6 +179,7 @@ def variants(card: Image.Image) -> dict[str, Image.Image]:
 
 
 def main() -> None:
+    """Draws every sample card in every photo condition and writes the answer key."""
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, fields in SAMPLE_CARDS.items():
         for condition, img in variants(draw_card(fields)).items():

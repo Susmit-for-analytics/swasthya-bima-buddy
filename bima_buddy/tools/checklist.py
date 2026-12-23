@@ -101,6 +101,7 @@ def spell_email(address: str) -> str:
 
 
 def _references(state) -> list[str]:
+    """The claim, pre-auth and callback numbers of this call, one line each, for the email."""
     lines = []
     for claim in state.get("claims") or []:
         lines.append(f"Claim intimation: {claim['claim_ref']} ({claim.get('hospital', '')})")

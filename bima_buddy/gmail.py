@@ -36,6 +36,7 @@ def _token() -> dict:
 
 @lru_cache(maxsize=1)
 def _session() -> AuthorizedSession:
+    """An HTTP session signed in as Buddy's Gmail account (refresh token from Secret Manager)."""
     token = _token()
     credentials = Credentials(
         token=None,

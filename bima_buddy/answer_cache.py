@@ -157,6 +157,7 @@ async def embed(text: str) -> list[float]:
 
 
 async def _connect():
+    """Opens a database connection; creates the answer_cache table once per event loop."""
     conn = await db.connect()
     loop = asyncio.get_running_loop()
     if loop not in _schema_ready:

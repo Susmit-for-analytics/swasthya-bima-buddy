@@ -24,6 +24,7 @@ import google.auth
 
 
 def _detect_project() -> str | None:
+    """The Google Cloud project: GOOGLE_CLOUD_PROJECT, else the one from the gcloud login (ADC)."""
     project = os.getenv("GOOGLE_CLOUD_PROJECT")
     if project:
         return project
@@ -44,7 +45,6 @@ class Settings:
     live_location: str
     reasoning_model: str
     vision_model: str
-    judge_model: str
     text_location: str
     # Agent Search (Vertex AI Search) data store with the insurer policy wordings.
     policy_datastore: str
@@ -105,6 +105,7 @@ def _policy_datastore(project: str | None) -> str:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """All settings, each from its environment variable or the default written here."""
     project = _detect_project()
     return Settings(
         project=project,
@@ -112,7 +113,6 @@ def get_settings() -> Settings:
         live_location=os.getenv("LIVE_LOCATION", "us-central1"),
         reasoning_model=os.getenv("REASONING_MODEL", "gemini-4-hydrogen"),
         vision_model=os.getenv("VISION_MODEL", "gemini-3.8-flash"),
-        judge_model=os.getenv("JUDGE_MODEL", "gemini-4-carbon"),
         text_location=os.getenv("TEXT_LOCATION", "global"),
         policy_datastore=_policy_datastore(project),
         db_instance=os.getenv(

@@ -1,3 +1,5 @@
+"""The voice agent's tools, one file per job; agent.py imports them from here."""
+
 from .case_status import check_case_status
 from .checklist import prepare_checklist_email, send_checklist_email
 from .claims import intimate_claim, prepare_claim

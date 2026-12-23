@@ -62,6 +62,7 @@ def _what(event: dict) -> str:
 
 
 async def show_list(limit: int = 15) -> None:
+    """Prints the latest saved conversations with their claims, tickets and drafts."""
     conn = await db.connect()
     try:
         rows = await conn.fetch(
@@ -90,6 +91,7 @@ async def show_list(limit: int = 15) -> None:
 
 
 async def show_one(prefix: str) -> None:
+    """Prints one conversation's turns (found by the start of its ID)."""
     conn = await db.connect()
     try:
         ids = await conn.fetch(
@@ -115,6 +117,7 @@ async def show_one(prefix: str) -> None:
 
 
 async def purge(days: int) -> None:
+    """Deletes conversations not used for the given number of days."""
     conn = await db.connect()
     try:
         old = await conn.fetch(
@@ -132,6 +135,7 @@ async def purge(days: int) -> None:
 
 
 async def main() -> None:
+    """Reads the command (list, show, purge) and runs it."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")

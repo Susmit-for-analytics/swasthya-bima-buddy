@@ -34,6 +34,7 @@ from bima_buddy.gmail import SCOPES  # noqa: E402
 
 
 def store(project: str, secret_id: str, value: str) -> str:
+    """Saves the value as a new version of the secret (creates the secret first if needed)."""
     client = secretmanager.SecretManagerServiceClient()
     parent = f"projects/{project}"
     try:
@@ -47,6 +48,7 @@ def store(project: str, secret_id: str, value: str) -> str:
 
 
 def main() -> None:
+    """Signs in Buddy's Gmail account in the browser and stores the token in Secret Manager."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("client_json", type=Path, help="the Desktop OAuth client JSON from the console")
     parser.add_argument("--sender", required=True, help="the Gmail address you sign in with")

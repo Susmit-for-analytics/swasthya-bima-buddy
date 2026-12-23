@@ -64,6 +64,7 @@ def health() -> dict:
 
 @app.post("/ingest")
 async def ingest(request: IngestRequest) -> dict:
+    """Checks the upload, parses the PDF with Docling, cuts parent and child chunks and stores them."""
     started = time.perf_counter()
     if not SESSION_ID.fullmatch(request.session_id):
         return _error("Not a conversation ID.")

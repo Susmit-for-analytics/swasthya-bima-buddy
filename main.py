@@ -45,6 +45,7 @@ class ExplicitVadSignal:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        """Answers the dev UI's session-list request with an empty list; passes everything else on."""
         query = scope.get("query_string", b"")
         if scope["type"] == "websocket" and scope["path"].endswith("/run_live") and b"explicit_vad_signal" not in query:
             scope = dict(scope, query_string=query + (b"&" if query else b"") + b"explicit_vad_signal=true")

@@ -107,6 +107,7 @@ def _reply(text: str) -> types.Content:
 
 
 def _card_summary(result: dict) -> str:
+    """The chat reply after an e-card photo: each field read, with a note on the ones to confirm."""
     lines = ["E-card read. Please check:"]
     for field, label in FIELD_LABELS.items():
         value = result["card"].get(field)

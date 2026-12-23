@@ -20,6 +20,7 @@ from bima_buddy.tools.claims import IST  # noqa: E402
 
 
 async def main() -> None:
+    """Checks the Cloud SQL connection and prints the latest claims."""
     settings = get_settings()
     print(f"Connecting to {settings.db_instance}, database {settings.db_name}, user {settings.db_user} ...")
     try:

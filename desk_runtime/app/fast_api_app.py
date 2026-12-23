@@ -44,6 +44,7 @@ AGENT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 @contextlib.asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """At start-up: builds the ADK runner and adds the A2A routes (/a2a/app, /a2a/case_status)."""
     from app.agent import app as adk_app
     from app.agent import root_agent
 

@@ -113,6 +113,7 @@ def _pick_outcome(rng: random.Random, outcomes: dict[str, float]) -> str:
 
 
 def _row(rng: random.Random, started: dt.datetime, language: str, plan: tuple, topic: str) -> dict:
+    """One synthetic conversation record: topic, outcome, hand-off, amounts, all random but realistic."""
     clause, _, outcomes, wrong_chance = TOPICS[topic]
     outcome = _pick_outcome(rng, outcomes)
     misunderstood = rng.random() < wrong_chance
@@ -173,6 +174,7 @@ def synthetic_history() -> list[dict]:
 
 
 def _language_of(text: str) -> str:
+    """Bengali or Hindi by the script of the text, else Hinglish."""
     if re.search(r"[ঀ-৿]", text or ""):
         return "Bengali"
     if re.search(r"[ऀ-ॿ]", text or ""):
@@ -242,6 +244,7 @@ GROUP BY day, language
 
 
 def main() -> None:
+    """Creates the BigQuery dataset and tables and loads synthetic plus anonymised live conversations."""
     settings = get_settings()
     project = settings.project
     dataset_id = f"{project}.{settings.insights_dataset}"

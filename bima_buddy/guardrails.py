@@ -63,6 +63,7 @@ class BimaModelArmorPlugin(ModelArmorPlugin):
     async def after_tool_callback(
         self, *, tool: BaseTool, tool_args: dict[str, Any], tool_context: ToolContext, result: dict[str, Any]
     ) -> dict[str, Any] | None:
+        """Screens a tool result; if Model Armor blocks it, counts the block and frees the tool for a retry."""
         blocked = await super().after_tool_callback(
             tool=tool, tool_args=tool_args, tool_context=tool_context, result=result
         )

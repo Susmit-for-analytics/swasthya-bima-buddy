@@ -18,6 +18,7 @@ from bima_buddy import family_docs  # noqa: E402
 
 
 async def list_documents() -> None:
+    """Prints every stored document: conversation, file, pages, parents, when saved."""
     conn = await family_docs._connect()
     try:
         rows = await conn.fetch(
@@ -39,6 +40,7 @@ async def ask(session_id: str, question: str, language: str) -> None:
 
 
 def main() -> None:
+    """Reads the command (list, ask, purge) and runs it."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("list")

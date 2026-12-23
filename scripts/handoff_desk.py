@@ -28,6 +28,7 @@ def _id(ticket: str) -> int:
 
 
 async def show(include_closed: bool) -> None:
+    """Prints the hand-off tickets, most urgent first, with the caller's details."""
     handoffs = await db.latest_handoffs(include_closed=include_closed)
     print(f"{len(handoffs)} hand-off(s){'' if include_closed else ' not closed'}, most urgent first:\n")
     for h in handoffs:
@@ -47,6 +48,7 @@ async def show(include_closed: bool) -> None:
 
 
 async def main() -> None:
+    """Without an action: shows the tickets; with one: moves a ticket (assign, called_back, close)."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", nargs="?", choices=["assign", "called_back", "close"])
     parser.add_argument("ticket", nargs="?")

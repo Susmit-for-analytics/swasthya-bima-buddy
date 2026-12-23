@@ -86,6 +86,7 @@ class CaseStatusAgent(BaseAgent):
     """Answers one session ID with that conversation's case, as JSON text. No model."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
+        """Reads the session ID sent by the voice agent and answers with that conversation's case (no model)."""
         parts = ctx.user_content.parts if ctx.user_content and ctx.user_content.parts else []
         result = await case_status_for("".join(p.text or "" for p in parts))
         yield Event(

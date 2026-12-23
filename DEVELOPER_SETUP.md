@@ -4201,7 +4201,7 @@ by cascade). The PDF itself is not stored: only its text chunks.
 | `doc_ingest/chunking.py` (new) | `parents_and_children(pages)`: `RecursiveCharacterTextSplitter` 1500/150 per page, then 300/50 per parent |
 | `doc_ingest/main.py` (new) | FastAPI `POST /ingest {session_id, file_name, pdf_base64}`: checks (session UUID, real PDF, at most 15 MB and 60 pages), one parse at a time, store, returns pages / parents / children / seconds |
 | `doc_ingest/Dockerfile` (new) | python 3.12 slim + `tesseract-ocr`, CPU-only PyTorch, Docling, layout + TableFormer models baked into the image, non-root |
-| `bima_buddy/family_docs.py` (new) | tables `family_doc_parents` / `family_doc_children` (`vector(768)`, cascade delete); `store_document` (same file name replaced); `search_document` (hybrid + rerank + threshold, logs `{"family_docs": "search", ...}`); `answer_from_document`; `documents_of`; `purge` |
+| `bima_buddy/family_docs.py` (new) | tables `family_doc_parents` / `family_doc_children` (`vector(768)`, cascade delete); `store_document` (same file name replaced); `search_document` (hybrid + rerank + threshold, logs `{"family_docs": "search", ...}`); `answer_from_document`; `purge` |
 | `bima_buddy/tools/my_document.py` (new) | `read_family_pdf` (calls `bima-doc-ingest` with an ID token, 300 s); tool `ask_my_document(question, language)` |
 | `bima_buddy/callbacks.py` | `handle_chat_upload`: a PDF -> `read_family_pdf`, file name kept in state `family_docs`, reply in chat |
 | `bima_buddy/agent.py`, `tools/__init__.py`, `prompts.py` | tool added; prompt: questions about the attached PDF -> `ask_my_document` (question in short English), say the page; if the document does not say it, `policy_expert` for the insurer's general rules |

@@ -81,6 +81,7 @@ def make_qr(url: str, path: Path) -> None:
 
 
 def main() -> None:
+    """Writes the QR code PNG and the printable desk poster into docs/."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--url", default=LIVE_URL, help=f"the address the QR opens (default {LIVE_URL})")
     args = parser.parse_args()

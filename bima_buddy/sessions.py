@@ -73,6 +73,7 @@ class CloudSqlSessionService(DatabaseSessionService):
     """
 
     async def append_event(self, session: Session, event: Event) -> Event:
+        """Saves one event (attachments left out) and logs a save slower than SLOW_SAVE_MS."""
         start = time.perf_counter()
         try:
             return await self._save(session, without_files(event))
@@ -82,6 +83,7 @@ class CloudSqlSessionService(DatabaseSessionService):
                 print(json.dumps({"session_db": "slow_save", "ms": ms}), flush=True)
 
     async def _save(self, session: Session, event: Event) -> Event:
+        """Saves the event; if a chat upload changed the session meanwhile, reloads it and saves again."""
         try:
             return await super().append_event(session, event)
         except StaleSessionError:

@@ -68,6 +68,7 @@ def _limit_text(pct: float, cap: float, sum_insured: int, known: bool) -> str:
 
 
 def _whole_rupees(value) -> int | None:
+    """A rupee amount as a whole number, or None if it is missing, not a number or negative."""
     try:
         number = round(float(value))
     except (TypeError, ValueError):
