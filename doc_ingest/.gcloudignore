@@ -1,0 +1,7 @@
+# What `gcloud run deploy --source doc_ingest` uploads. Unlike .gitignore, the
+# copied bima_buddy/ package and shared-requirements.txt ARE uploaded.
+.gitignore
+.gcloudignore
+__pycache__/
+*.pyc
+.env

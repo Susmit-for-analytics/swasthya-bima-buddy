@@ -26,6 +26,10 @@ RUNTIME_SA="bima-buddy-sa@${PROJECT}.iam.gserviceaccount.com"
 DESK_A2A_URL="$(gcloud run services describe bima-desk-a2a --project "${PROJECT}" \
   --region "${REGION}" --format 'value(status.url)' 2>/dev/null || true)"
 
+# The PDF reader (scripts/deploy_doc_ingest.sh): the family's own documents.
+DOC_INGEST_URL="$(gcloud run services describe bima-doc-ingest --project "${PROJECT}" \
+  --region "${REGION}" --format 'value(status.url)' 2>/dev/null || true)"
+
 echo "Deploying ${SERVICE} to project ${PROJECT}, region ${REGION}"
 
 # --source .                  build from this folder with our Dockerfile
@@ -54,5 +58,5 @@ gcloud run deploy "${SERVICE}" \
   --cpu 2 \
   --concurrency 20 \
   --max-instances 5 \
-  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true,SESSION_DB_URL=cloudsql://,DESK_A2A_URL=${DESK_A2A_URL}" \
+  --set-env-vars "GOOGLE_CLOUD_PROJECT=${PROJECT},TRACE_TO_CLOUD=true,SESSION_DB_URL=cloudsql://,DESK_A2A_URL=${DESK_A2A_URL},DOC_INGEST_URL=${DOC_INGEST_URL}" \
   --quiet

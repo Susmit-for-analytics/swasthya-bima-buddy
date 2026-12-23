@@ -1,0 +1,5 @@
+# Copied in by scripts/deploy_doc_ingest.sh at deploy time; the source of truth is the repo root.
+/bima_buddy/
+/shared-requirements.txt
+__pycache__/
+*.pyc

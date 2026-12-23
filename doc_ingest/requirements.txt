@@ -1,0 +1,7 @@
+# bima-doc-ingest: on top of the voice app's packages (shared-requirements.txt,
+# copied from ../requirements.txt at deploy time). PyTorch (CPU build) is
+# installed first by the Dockerfile.
+docling>=2.124,<3
+langchain-text-splitters>=1.1,<2
+fastapi>=0.115
+uvicorn>=0.30

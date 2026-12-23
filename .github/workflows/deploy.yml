@@ -4,7 +4,8 @@
 #
 #   test  ──┬──>  deploy-voice     voice agent (bima_buddy)  -> Cloud Run
 #           ├──>  deploy-desk      Claims Desk (claims_desk) -> Agent Runtime (Gemini Enterprise, ADK)
-#           └──>  deploy-desk-a2a  same desk container       -> Cloud Run bima-desk-a2a (A2A)
+#           ├──>  deploy-desk-a2a  same desk container       -> Cloud Run bima-desk-a2a (A2A)
+#           └──>  deploy-doc-ingest  PDF reader (doc_ingest)   -> Cloud Run bima-doc-ingest (Docling)
 #
 # On a pull request only "test" runs. If a test fails, nothing is deployed.
 #
@@ -95,5 +96,22 @@ jobs:
           service_account: ${{ vars.DEPLOYER_SA }}
       - uses: google-github-actions/setup-gcloud@v3
       - run: bash scripts/deploy_desk_a2a.sh
+        env:
+          GCP_PROJECT: ${{ vars.GCP_PROJECT }}
+
+  # 5. Deploy the PDF reader (Docling) to Cloud Run as bima-doc-ingest
+  #    (deploy_doc_ingest.sh runs `gcloud run deploy`).
+  deploy-doc-ingest:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOYER_SA }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - run: bash scripts/deploy_doc_ingest.sh
         env:
           GCP_PROJECT: ${{ vars.GCP_PROJECT }}

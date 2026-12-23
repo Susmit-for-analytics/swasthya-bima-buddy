@@ -24,6 +24,9 @@ called:
     web's Artifacts tab); a blurry retake never replaces a good card. On the
     call, the caller then says "card bhej diya" and the read_ecard tool
     reads the same artifact.
+  - PDF attached (policy schedule, hospital estimate, insurer letter): send
+    it to bima-doc-ingest (Docling, parent/child chunks, Cloud SQL) and reply
+    with what was read; on the call, ask_my_document answers from it.
   - text with an email address: keep it (state "family_email") for the
     checklist email, so nobody has to spell it on a noisy ward.
   - other text: reply that Buddy is a voice assistant (use the call button).
@@ -41,6 +44,7 @@ from google.genai import types
 from .tools.checklist import find_email, spell_email
 from .tools.claims import MIN_READBACK_SECONDS, caller_said_yes
 from .tools.ecard import ECARD_ARTIFACT, read_photo, save_card_to_state
+from .tools.my_document import DOCS_STATE, read_family_pdf
 
 # Tools that change something outside the conversation (a database row, an
 # email). They need a read-back and a spoken yes first. The hand-off
@@ -128,6 +132,10 @@ async def handle_chat_upload(callback_context: CallbackContext) -> types.Content
     if message is None or not message.parts:
         return None  # a voice call: let the Live agent run
 
+    pdfs = [p for p in message.parts if p.inline_data and p.inline_data.mime_type == "application/pdf"]
+    if pdfs:
+        return _reply(await _read_pdf(callback_context, pdfs[-1].inline_data))
+
     photos = [
         p for p in message.parts
         if p.inline_data and (p.inline_data.mime_type or "").startswith("image/")
@@ -158,6 +166,20 @@ async def handle_chat_upload(callback_context: CallbackContext) -> types.Content
     )
     save_card_to_state(callback_context.state, result)
     return _reply(_card_summary(result))
+
+
+async def _read_pdf(callback_context: CallbackContext, pdf: types.Blob) -> str:
+    """Reads the family's PDF into this conversation's documents; the chat reply."""
+    result = await read_family_pdf(callback_context.session.id, pdf.data, pdf.display_name)
+    if result.get("status") != "success":
+        return f"Sorry, I could not read that PDF ({result.get('error_message')}). You can try again, or ask on the call."
+    names = callback_context.state.get(DOCS_STATE) or []
+    if result["file_name"] not in names:
+        callback_context.state[DOCS_STATE] = [*names, result["file_name"]]
+    return (
+        f"I have read your document \"{result['file_name']}\" ({result['pages']} pages). "
+        "On the call, ask me about it, for example: what does my policy schedule say about room rent?"
+    )
 
 
 def require_spoken_yes(tool: BaseTool, args: dict, tool_context: ToolContext) -> dict | None:

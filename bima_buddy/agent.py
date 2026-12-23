@@ -14,6 +14,8 @@ Tools:
     estimate_out_of_pocket   deterministic money maths (tools/estimator.py)
     policy_expert            text agent that searches the policy wordings
                              (policy_expert.py), called through AgentTool
+    ask_my_document          answers from the PDF the family attached: hybrid search
+                             in Cloud SQL, then Gemini 3.8 Flash (tools/my_document.py)
     prepare_claim            checks the claim details and returns the read-back
     intimate_claim           saves the claim in Cloud SQL (tools/claims.py)
     prepare_preauth          fills the cashless pre-auth request, returns the read-back
@@ -51,6 +53,7 @@ from .models import live_model
 from .policy_expert import policy_expert
 from .prompts import VOICE_INSTRUCTION
 from .tools import (
+    ask_my_document,
     check_case_status,
     confirm_ecard_field,
     estimate_out_of_pocket,
@@ -86,6 +89,7 @@ root_agent = LlmAgent(
         confirm_ecard_field,
         estimate_out_of_pocket,
         AgentTool(agent=policy_expert),
+        ask_my_document,
         prepare_claim,
         intimate_claim,
         prepare_preauth,

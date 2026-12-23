@@ -78,6 +78,8 @@ class Settings:
     # The desk on Cloud Run sends pre-auth drafts as A2UI cards with buttons
     # (claims_desk/cards.py); Gemini Enterprise draws them over A2A only.
     a2ui_cards: bool
+    # bima-doc-ingest on Cloud Run: reads a family's PDF (doc_ingest/). deploy.sh sets it.
+    doc_ingest_url: str | None
 
 
 # The data store's ID, as shown on its Details page in the console.
@@ -141,6 +143,7 @@ def get_settings() -> Settings:
         wording_version=os.getenv("WORDING_VERSION", "2026-12-05"),
         desk_a2a_url=os.getenv("DESK_A2A_URL") or None,
         a2ui_cards=os.getenv("A2UI_CARDS", "false").lower() == "true",
+        doc_ingest_url=os.getenv("DOC_INGEST_URL") or None,
     )
 
 

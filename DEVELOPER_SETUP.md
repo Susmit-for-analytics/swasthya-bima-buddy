@@ -44,6 +44,7 @@ use the **Claims Desk** agent (Agent Runtime, Gemini Enterprise) on the same dat
 22. [Conversations saved in Cloud SQL (ADK sessions)](#conversations-saved-in-cloud-sql-adk-sessions)
 23. [The voice agent asks the Claims Desk over A2A (step 4a)](#the-voice-agent-asks-the-claims-desk-over-a2a-step-4a)
 24. [Pre-auth cards with buttons in Gemini Enterprise (A2UI, step 4b)](#pre-auth-cards-with-buttons-in-gemini-enterprise-a2ui-step-4b)
+25. [The family's own documents: ask about an uploaded PDF (RAG on Cloud SQL, step 5a)](#the-familys-own-documents-ask-about-an-uploaded-pdf-rag-on-cloud-sql-step-5a)
 
 ## Files
 
@@ -4025,3 +4026,142 @@ agents-cli publish gemini-enterprise --registration-type a2a --deployment-target
   65.8 s (the model's first call after the deploy).
 - Fixed after the test: an empty field showed "None" ("Doctor: None"); it
   now shows "-".
+
+## The family's own documents: ask about an uploaded PDF (RAG on Cloud SQL, step 5a)
+
+**What.** The family attaches a PDF in the chat with the paperclip (policy
+schedule, endorsement, discharge summary, hospital estimate). Buddy reads it,
+answers "I have read your document ... (4 pages)", and on the call answers
+questions about it in the caller's language with the page: "आपके document के
+हिसाब से room rent sum insured का 1% है, यानी ₹5,000 प्रति दिन (page 2)."
+If the document does not say it: "Your document does not say this."
+
+**Why.** The insurer wordings (Agent Search) are the generic plan. The family's
+own schedule has their sum insured, members, endorsements and sub-limits, and
+the family often has it only as a PDF or a scan.
+
+### Decisions
+- **Our own RAG on Cloud SQL + pgvector, not RAG Engine.** RAG Engine stores
+  vectors in RagManagedDb (Spanner), Vector Search, Feature Store (BigQuery +
+  an always-on online store), Pinecone or Weaviate: not PostgreSQL. Cloud SQL
+  already holds the claims, sessions and answer cache, so the documents go
+  there too: one database, no new always-on cost, and a session's chunks are
+  deleted with SQL.
+- **Docling parses** (as in the course notebook `data_parsing_docling.ipynb`):
+  layout model, table structure (tables come out as markdown tables), and
+  Tesseract OCR only where a page has no text layer (a scanned page).
+- **Docling runs in its own private Cloud Run service, `bima-doc-ingest`.** It
+  needs PyTorch, Tesseract and ~1 GB of models: in the voice app that would
+  slow every cold start. The voice app sends the PDF there with an ID token.
+- **Parent-child chunks** (as in the course's chunking class): parents of
+  1,500 characters (150 overlap), never across a page, so every answer has one
+  page; children of 300 (50 overlap). Children are searched; parents are what
+  the model reads.
+- **Hybrid search + rerank** (as in `retriever_advance.ipynb`): dense cosine
+  (gemini-embedding-2, 768 dimensions, RETRIEVAL_DOCUMENT / RETRIEVAL_QUERY)
+  and BM25 keyword (`rank-bm25`), each min-max normalised, **0.6 dense + 0.4
+  keyword**; children -> parents (best child); top 8 parents reranked by
+  **Google's Ranking API** (`semantic-ranker-default@latest`, a hosted
+  cross-encoder) instead of a local MiniLM cross-encoder, so no PyTorch in the
+  voice app; keep score >= 0.2, top 3, else NOT_FOUND. If the reranker fails,
+  the hybrid order is used (fail open).
+- **Answer with Gemini 3.8 Flash** (thinking LOW, temperature 0): only from the
+  3 passages, 1 to 3 sentences, page cited, in the caller's language; no
+  passage, no model call.
+- **Per conversation only.** Chunks are keyed by the ADK session ID; a search
+  never sees another family's document. `scripts/family_docs.py purge --days 30`
+  deletes old ones (same rule as the saved conversations).
+
+### Steps
+
+| Step | What | Status |
+|---|---|---|
+| 1 | Read the course notebooks (Docling parsing, parent-child chunking, hybrid retriever + rerank) | done |
+| 2 | `doc_ingest/`: Docling parse per page, parent-child chunks, `POST /ingest` | done |
+| 3 | `bima_buddy/family_docs.py`: tables, embeddings, store, hybrid search, rerank, answer | done |
+| 4 | Chat upload: a PDF goes to `bima-doc-ingest`; tool `ask_my_document` on the call; prompt section | done |
+| 5 | Sample PDF (synthetic, 4 pages, page 4 a scan) and a local end-to-end check on the real Cloud SQL | done |
+| 6 | `scripts/deploy_doc_ingest.sh`, `deploy.sh` passes `DOC_INGEST_URL`, CI job `deploy-doc-ingest`, 11 tests | done |
+| 7 | First deploy, `run.invoker`, push, voice test | to do (user) |
+
+### Files
+
+| File | What |
+|---|---|
+| `doc_ingest/parse.py` (new) | Docling `DocumentConverter` (cached): table structure with cell matching, Tesseract CLI OCR, `force_full_page_ocr=False`, models from `DOCLING_ARTIFACTS_PATH`; `pdf_pages(path)` -> `[(page, markdown)]` |
+| `doc_ingest/chunking.py` (new) | `parents_and_children(pages)`: `RecursiveCharacterTextSplitter` 1500/150 per page, then 300/50 per parent |
+| `doc_ingest/main.py` (new) | FastAPI `POST /ingest {session_id, file_name, pdf_base64}`: checks (session UUID, real PDF, at most 15 MB and 60 pages), one parse at a time, store, returns pages / parents / children / seconds |
+| `doc_ingest/Dockerfile` (new) | python 3.12 slim + `tesseract-ocr`, CPU-only PyTorch, Docling, layout + TableFormer models baked into the image, non-root |
+| `bima_buddy/family_docs.py` (new) | tables `family_doc_parents` / `family_doc_children` (`vector(768)`, cascade delete); `store_document` (same file name replaced); `search_document` (hybrid + rerank + threshold, logs `{"family_docs": "search", ...}`); `answer_from_document`; `documents_of`; `purge` |
+| `bima_buddy/tools/my_document.py` (new) | `read_family_pdf` (calls `bima-doc-ingest` with an ID token, 300 s); tool `ask_my_document(question, language)` |
+| `bima_buddy/callbacks.py` | `handle_chat_upload`: a PDF -> `read_family_pdf`, file name kept in state `family_docs`, reply in chat |
+| `bima_buddy/agent.py`, `tools/__init__.py`, `prompts.py` | tool added; prompt: questions about the attached PDF -> `ask_my_document` (question in short English), say the page; if the document does not say it, `policy_expert` for the insurer's general rules |
+| `bima_buddy/config.py` | `doc_ingest_url` (`DOC_INGEST_URL`) |
+| `scripts/deploy_doc_ingest.sh` (new) | copies `bima_buddy/` into `doc_ingest/`, `gcloud run deploy bima-doc-ingest` (private, 4 GiB, 2 CPU, 300 s, max 2 instances) |
+| `deploy.sh` | reads the `bima-doc-ingest` URL and passes `DOC_INGEST_URL` to the voice app |
+| `.github/workflows/deploy.yml` | job `deploy-doc-ingest` |
+| `scripts/family_docs.py` (new) | `list`, `ask SESSION_ID "question" [--language]`, `purge --days 30` |
+| `docs/sample_docs/care_supreme_policy_schedule_sample.pdf` (new) | synthetic schedule, marked SAMPLE: details and members, benefits table, waiting periods, a scanned endorsement (page 4) |
+| `tests/test_family_docs.py` (new) | 11 tests: chunk sizes and pages, min-max, 0.6/0.4 weights, best parent, rerank + threshold, rerank fails open, NOT_FOUND without a model call, tool without a document, answer / not found, PDF in chat -> ingest + state, ingest input checks |
+| `requirements.txt` | `rank-bm25`, `numpy` (voice app); Docling only in `doc_ingest/requirements.txt` |
+
+### How it works
+
+```
+chat: family attaches policy_schedule.pdf (paperclip)
+  -> handle_chat_upload -> POST bima-doc-ingest /ingest (ID token)
+       Docling: 4 pages -> markdown (tables kept, page 4 OCR)
+       4 parents (1 per page here) -> 15 children
+       gemini-embedding-2 (RETRIEVAL_DOCUMENT) -> Cloud SQL family_doc_parents / _children
+  <- "I have read your document (4 pages). On the call, ask me about it."
+
+call: "mere document mein room rent limit kya hai?"
+  -> ask_my_document(question in short English, language)
+       question -> embedding (RETRIEVAL_QUERY)
+       this session's children: cosine (pgvector) + BM25 -> min-max -> 0.6 / 0.4
+       best child per parent -> top 8 parents -> Ranking API -> score >= 0.2 -> top 3
+       Gemini 3.8 Flash: answer from the 3 passages, in Hindi, "(page 2)"
+  <- Buddy says it
+```
+
+### Checks (local, 22 Dec, real Cloud SQL, from Kolkata)
+
+| Check | Result |
+|---|---|
+| Docling on the sample PDF | 4 pages in 27.3 s; page 2 a markdown table; page 4 (image only) read by OCR correctly |
+| Chunks | 4 parents, 15 children; store 27.4 s in all |
+| 8 questions (Hindi, Bengali, Hinglish, English: room rent, ICU, co-pay, PED waiting, cataract, pre-auth time, helpline, nominee from the scanned page) | **8 / 8 correct, right page** |
+| Off-topic ("hair transplant in Bangkok") | nothing above 0.2 -> "Your document does not say this." (no model call) |
+| Ranking API | 200 in 1.2 s; right passage 0.98, others 0.02 to 0.04 |
+| Time | search 12 to 17 s from India (embedding + database round trips); answer 1.7 to 2.8 s. On Cloud Run, next to the database, expected a few seconds |
+| Clean-up | test session's rows deleted (4 parents, children cascade to 0) |
+| `pytest tests -q` | 194 passed |
+
+### Deploy and test
+
+1. Deploy the PDF reader once by hand (GitHub Actions does it on later pushes):
+
+```
+"C:\Program Files\Git\bin\bash.exe" scripts/deploy_doc_ingest.sh
+```
+
+2. Let the voice app call it (private service):
+
+```
+gcloud run services add-iam-policy-binding bima-doc-ingest --region us-central1 ^
+  --member serviceAccount:bima-buddy-sa@PROJECT_ID.iam.gserviceaccount.com --role roles/run.invoker
+```
+
+3. Push: `deploy.sh` now finds the URL and gives the voice app `DOC_INGEST_URL`.
+4. Open the app, attach `docs/sample_docs/care_supreme_policy_schedule_sample.pdf`
+   with the paperclip, wait for "I have read your document", start the call:
+   - "Mere document mein room rent limit kya hai?" -> 1%, ₹5,000 per day (page 2)
+   - "আমার কাগজে কো-পেমেন্ট কত?" -> 20% only from age 61 (page 2)
+   - "My father's BP, when is it covered?" -> from 01 Apr 2029 (page 3)
+   - "Nominee kaun hai?" -> Sunita Das (page 4, the scanned page)
+   - "Does my document cover a hair transplant?" -> "Your document does not say this."
+5. Logs: `jsonPayload.family_docs="search"` (timings, scores; `rerank_failed`
+   means the service account needs `roles/discoveryengine.user`, answers still
+   work in hybrid order).
+
+**Result:** to be filled in after the voice test.

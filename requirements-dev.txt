@@ -4,6 +4,7 @@
 pytest>=8.0.0
 aiosqlite>=0.20  # tests run the session service on SQLite, no Cloud SQL
 a2a-sdk>=1.0,<2  # tests of the desk's A2UI cards (the desk container installs it itself)
+langchain-text-splitters>=1.1,<2  # tests of doc_ingest/chunking.py (Docling itself is only in its container)
 # one-time local scripts: Gmail sign-in (scripts/gmail_authorize.py), QR code (scripts/make_qr.py)
 google-auth-oauthlib>=1.2
 qrcode[pil]>=8.0

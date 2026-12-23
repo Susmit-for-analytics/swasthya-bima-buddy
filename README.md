@@ -91,6 +91,10 @@ Use Chrome on a laptop or an Android phone, and allow the microphone.
 
 4. Try the [blurred card](docs/sample_ecards/care_supreme_heavy_blur.png): Buddy
    refuses it and asks for a retake, before any model call.
+5. Attach the [sample policy schedule PDF](docs/sample_docs/care_supreme_policy_schedule_sample.pdf)
+   (synthetic, page 4 is a scan). After "I have read your document", ask on the
+   call: "Mere document mein room rent limit kya hai?" or "Nominee kaun hai?".
+   Buddy answers from your PDF with the page.
 
 The claim, pre-auth and callback you create go into our Cloud SQL test
 database and appear on the Claims Desk.
@@ -113,6 +117,8 @@ database and appear on the Claims Desk.
    │         prepare/send_checklist_email ──────────────────────> Gmail API
    │         request_human_callback ────────────────────────────> Cloud SQL handoffs
    │         check_case_status ── A2A, this session ID only ──> claims_desk case_status (read-only)
+   │         ask_my_document ─> the family's PDF: hybrid search (pgvector + BM25) ─> Ranking API ─> Flash
+   │  chat: PDF ─> bima-doc-ingest (Cloud Run, Docling + OCR) ─> parent/child chunks ─> Cloud SQL
    │  guards: spoken-"haan" gate on every write · hand-off triggers · Model Armor on tool results
    v
  Cloud SQL: claims · preauth_drafts · handoffs                  BigQuery: anonymised conversations
@@ -137,9 +143,9 @@ AI), never an API key; each is pinned in `bima_buddy/models.py`.
 |---|---|---|---|
 | **Gemini 3.8 Live** | us-central1 (Live models are regional) | the voice agent: listens, talks, decides which tool to call, turn-taking and barge-in | native audio in and out, Hindi and Bengali, low latency, tools during a live call |
 | **Gemini 4 Hydrogen** | global | the Policy Expert (searches the wordings, answers with the clause in the caller's language), the Claims Desk supervisor, the Insights agent | strong reasoning over long legal text and tool use; thinking set to LOW for speed |
-| **Gemini 3.8 Flash** | global | reading the e-card photo into fields with a confidence per field (structured output) | fast and accurate vision at low cost |
+| **Gemini 3.8 Flash** | global | reading the e-card photo into fields with a confidence per field (structured output); answering from the family's own PDF (page cited) | fast and accurate vision at low cost |
 | **Gemini 4 Carbon** | global | reserved as the judge for an ADK evaluation set | not used in the prototype yet |
-| **gemini-embedding-2** | global | turns each policy question into a vector for the answer cache (Cloud SQL, pgvector) | multilingual; the same question in other words scores 0.92 to 0.96, a different one at most 0.81 |
+| **gemini-embedding-2** | global | turns each policy question into a vector for the answer cache, and the family's PDF chunks into vectors for search (Cloud SQL, pgvector) | multilingual; the same question in other words scores 0.92 to 0.96, a different one at most 0.81 |
 
 The money is never computed by a model: `tools/estimator.py` applies the
 room-rent cap, proportionate deduction and co-pay in code.
@@ -172,14 +178,15 @@ defined terms stay in English; the explanation is in the caller's language.
 | **Gemini Enterprise app** | the Claims Desk registered for staff twice: ADK mode (Agent Runtime) and A2A mode (Cloud Run), where pre-auth drafts are **A2UI cards** with the officer's name, a note box and Approve / Return buttons; a click records the decision without the model |
 | **A2A protocol** | the voice agent asks the Claims Desk what happened with the family's requests (callback picked up by which officer, pre-auth decision and note): one `message/send` to a read-only `case_status` agent that gets only the conversation's session ID, never the staff tools |
 | **Agent Search** (Vertex AI Search) | the policy wording data store behind the Policy Expert |
-| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup; every voice conversation saved with ADK's `DatabaseSessionService` (survives restarts, joined to the claim it led to; photos not kept, idle ones deleted after 30 days) |
+| **Cloud SQL for PostgreSQL** | claims, pre-auth drafts and hand-off tickets: idempotency keys, status lifecycles, one open ticket per reason; **pgvector** answer cache, so a repeated policy question skips the 11 to 40 s lookup; the family's own PDFs as parent/child chunks with vectors, searched only within their conversation; every voice conversation saved with ADK's `DatabaseSessionService` (survives restarts, joined to the claim it led to; photos not kept, idle ones deleted after 30 days) |
 | **BigQuery** + Conversational Analytics | anonymised conversation history for the Insights agent: read-only `BigQueryToolset`, `AI.FORECAST` (TimesFM) and `ML.DETECT_ANOMALIES`, 1 GB query cap |
 | **Gmail API** | the document checklist, from Buddy's own Gmail account (send-only scope) |
 | **Model Armor** | one template screens tool results on voice, and prompts, replies and tool results on the desk (prompt injection, jailbreak, harmful content, malicious URLs) |
+| **Docling** + **Ranking API** | the family's PDF: Docling reads layout, tables and scanned pages (Tesseract OCR) in its own private Cloud Run service `bima-doc-ingest`; search mixes meaning (0.6) and keywords (0.4, BM25), then Google's Ranking API (a hosted cross-encoder) keeps the best 3 passages |
 | **Secret Manager** | the database password and the Gmail token, read by code at run time (never env vars or files) |
-| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging; the desk's A2A copy `bima-desk-a2a`, private (only the voice app's service account may call it), one instance always warm (a cold start took 27 s) |
+| **Cloud Run** | the voice app (WebSocket calls, 60-minute timeout, session affinity), public for judging; the desk's A2A copy `bima-desk-a2a`, private (only the voice app's service account may call it), one instance always warm (a cold start took 27 s); the PDF reader `bima-doc-ingest`, private |
 | **Docker**, **Artifact Registry**, **Cloud Build** | the container image |
-| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy the voice app and the desk's A2A copy to Cloud Run (with their settings: access, warm instance, desk address) and the desk to Agent Runtime, no stored keys |
+| **GitHub Actions** + **Workload Identity Federation** | on every push: unit tests, then deploy the voice app, the desk's A2A copy and the PDF reader to Cloud Run (with their settings: access, warm instance, desk address) and the desk to Agent Runtime, no stored keys |
 | **Cloud Logging** / **Cloud Trace** | the voice trace (turn timing, no words) behind the barge-in and latency numbers; request traces |
 
 ---
@@ -253,7 +260,7 @@ Hindi and Bengali. [Details](DEVELOPER_SETUP.md#hand-off-to-a-human-claims-offic
   hears on their next call. Buddy never says a claim is approved.
 - **Model Armor** blocks prompt injection in the desk and in tool results.
 - **No full policy number** is spoken or emailed (last 4 digits only).
-- **183 unit tests** (no model calls) run on every push before deploying.
+- **194 unit tests** (no model calls) run on every push before deploying.
 
 ---
 
@@ -394,7 +401,7 @@ Needs Python 3.12, a Google Cloud project with Agent Platform, and `gcloud`.
 gcloud auth application-default login
 python -m venv .venv && .venv\Scripts\activate        # Windows (Linux/macOS: source .venv/bin/activate)
 pip install -r requirements-dev.txt
-pytest tests -q                                       # 183 tests, no model calls
+pytest tests -q                                       # 194 tests, no model calls
 adk web --no-reload --session_service_uri memory://   # open http://localhost:8000, choose bima_buddy, press the call button
 ```
 
@@ -423,7 +430,6 @@ Runtime setup is in [DEVELOPER_SETUP.md](DEVELOPER_SETUP.md), step by step.
 - The Claims Desk is visible only inside our Gemini Enterprise app.
 
 **Next.**
-- RAG Engine for PDFs the family uploads (their own policy schedule).
-- SMS for the checklist, ADK evaluation sets in Hindi, Bengali and English
+- ADK evaluation sets in Hindi, Bengali and English
   with Gemini 4 Carbon as the judge, and tuned voice detection for louder
   wards.
