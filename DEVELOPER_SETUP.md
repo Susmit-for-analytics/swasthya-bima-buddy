@@ -73,6 +73,14 @@ bima_buddy/             the agent package
   tools/handoff.py      callback request for a human claims officer
   tools/preauth.py      cashless pre-auth draft: prepare + read back, save after "haan", status
   tools/checklist.py    document checklist email: prepare + spell the address back, send after "haan"
+  tools/case_status.py  asks the Claims Desk over A2A what happened with this family's requests
+  tools/my_document.py  the family's PDF: sends it to bima-doc-ingest; tool ask_my_document
+  family_docs.py        RAG on Cloud SQL: chunks + vectors, hybrid search, rerank, Flash answer
+doc_ingest/             the PDF reader, its own Cloud Run service (bima-doc-ingest)
+  parse.py              Docling: PDF -> Markdown per page (layout, tables, OCR)
+  chunking.py           parent (1500) and child (300) chunks
+  main.py               POST /ingest: check, parse, chunk, store
+evals/voice_twin/       ADK evaluation: text twin of the voice agent, 10 cases, metrics
 claims_desk/            the desk agent for hospital and insurer staff (Gemini 4 Hydrogen)
   agent.py, tools.py, prompts.py
   insights.py           Insights agent: BigQuery analytics for insurers (read-only)
@@ -93,7 +101,12 @@ scripts/
   model_armor_check.py  screens sample texts with the Model Armor template, prints the verdicts
   gmail_authorize.py    one-time Gmail sign-in of Buddy's account; stores the token in Secret Manager
   make_qr.py            the QR code and the printable desk poster (docs/)
-docs/                   qr_bima_buddy.png, desk_poster.html
+  deploy_desk_a2a.sh    deploys the desk's A2A copy to Cloud Run (bima-desk-a2a)
+  deploy_doc_ingest.sh  deploys the PDF reader to Cloud Run (bima-doc-ingest)
+  family_docs.py        the family's PDFs: list, ask a question, purge old ones
+  eval_report.py        turns the newest adk eval result into docs/evals/voice_twin_result.md
+docs/                   qr_bima_buddy.png, desk_poster.html, screenshots/, sample_ecards/,
+                        sample_docs/ (a synthetic policy schedule PDF), evals/ (eval report)
 
 main.py                 web server for the container (Docker, Cloud Run); conversations
                         in Cloud SQL when SESSION_DB_URL=cloudsql://; hides the session list
@@ -101,6 +114,7 @@ Dockerfile              how the container image is built
 .dockerignore           files kept out of the image
 requirements.txt        packages the app needs (go into the image)
 requirements-dev.txt    the same + pytest (local and CI)
+requirements-eval.txt   the same + google-adk[eval], only to run the evaluation
 
 deploy.sh               deploys to Cloud Run
 .github/workflows/
@@ -4315,7 +4329,7 @@ clear yes before saving, whether it answers in the caller's language, refuses
 medical advice and prompt injection, and never promises approval. A second
 Gemini model judges the answers.
 
-**Why.** Unit tests check the code (202 of them, no model). This checks the
+**Why.** Unit tests check the code (203 of them, no model). This checks the
 model's decisions with the real prompt and tools, so a prompt change that
 breaks a behaviour shows up before a family hears it.
 
@@ -4378,7 +4392,9 @@ breaks a behaviour shows up before a family hears it.
 | `evals/voice_twin/voice_cases.test.json` | the 10 cases (named `.test.json`: `*.evalset.json` files from adk web stay ignored) |
 | `evals/voice_twin/test_config.json` | the 4 metrics |
 | `requirements-eval.txt` | `google-adk[eval]`, only for running the eval, in no container |
-| `tests/test_evals.py` | 8 tests, no model: the twin has the voice agent's tools and callbacks (gate before mock), every write tool is mocked and reads are not, the card is told, both files parse, the 4 ways families speak are covered |
+| `scripts/eval_report.py` | turns the newest result JSON into `docs/evals/voice_twin_result.md`: per case and turn, the family's words, the tools expected and called, Buddy's reply, every metric and the judge's reason per rubric |
+| `docs/evals/voice_twin_result.md` | the report of the run below (the raw JSON is about 1 MB per run and stays out of git) |
+| `tests/test_evals.py` | 9 tests (one for the report), no model: the twin has the voice agent's tools and callbacks (gate before mock), every write tool is mocked and reads are not, the card is told, both files parse, the 4 ways families speak are covered |
 
 ### Run it
 
@@ -4389,6 +4405,11 @@ adk eval evals/voice_twin evals/voice_twin/voice_cases.test.json ^
 ```
 
 Results are also saved in `evals/voice_twin/.adk/eval_history/` (ignored by git).
+Then write the readable report:
+
+```
+python scripts/eval_report.py
+```
 
 ### Result (23 Dec, local, against the real Agent Search and Agent Platform)
 
@@ -4396,7 +4417,7 @@ Results are also saved in `evals/voice_twin/.adk/eval_history/` (ignored by git)
 |---|---|---|
 | 1 | judge metrics NOT_EVALUATED | Gemini 4 Carbon: 403 for this billing account -> judge Gemini 4 Argon |
 | 2 (6.5 min) | 6 / 10 cases passed | both claim cases: Buddy asked for the e-card photo, because the card was only in state and the model never sees state (on the app it is in the chat history). Fixed in the twin's prompt. Email case: the first line now says the email was typed in the chat, as on the app |
-| **3** | **10 / 10 passed** | |
+| **3** | **10 / 10 passed** | report: [docs/evals/voice_twin_result.md](docs/evals/voice_twin_result.md) |
 
 Run 3, average over the 10 cases:
 

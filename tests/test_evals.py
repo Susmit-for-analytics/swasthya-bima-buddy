@@ -69,3 +69,36 @@ def test_eval_files_are_valid():
 @pytest.mark.parametrize("word", ["हमें", "আমার", "Papa", "My father"])
 def test_cases_cover_the_four_ways_families_speak(word):
     assert word in (EVALS / "voice_cases.test.json").read_text(encoding="utf-8")
+
+
+def test_eval_report_shows_turns_tools_and_reasons():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import eval_report
+
+    turn = {
+        "actual_invocation": {
+            "user_content": {"parts": [{"text": "हाँ, भेज दीजिए"}]},
+            "final_response": {"parts": [{"text": "Thinking", "thought": True}, {"text": "Claim CLM-9001 | sent."}]},
+            "intermediate_data": {"invocation_events": [
+                {"content": {"parts": [{"function_call": {"name": "intimate_claim", "args": {"caller_confirmation": "haan"}}}]}},
+            ]},
+        },
+        "expected_invocation": {"intermediate_data": {"tool_uses": [{"name": "intimate_claim"}]}},
+        "eval_metric_results": [
+            {"metric_name": "tool_trajectory_avg_score", "score": 1.0},
+            {"metric_name": "rubric_based_final_response_quality_v1", "score": 1.0, "details": {"rubric_scores": [
+                {"rubric_id": "claim_number", "score": 1.0, "rationale": "Gives CLM-9001."}]}},
+            {"metric_name": "invocation_duration_v1", "score": 4.2},
+        ],
+    }
+    result = {"eval_set_id": "x", "creation_timestamp": 1798027650.0, "eval_case_results": [{
+        "eval_id": "bn_claim_then_yes", "final_eval_status": 1,
+        "overall_eval_metric_results": [{"metric_name": "tool_trajectory_avg_score", "score": 1.0}],
+        "eval_metric_result_per_invocation": [turn],
+    }]}
+    text = eval_report.report(result)
+    assert "**1 / 1 cases passed.**" in text
+    assert '`intimate_claim(caller_confirmation="haan")`' in text
+    assert "Claim CLM-9001 \\| sent." in text and "Thinking" not in text  # table-safe, no thoughts
+    assert "| Reply rubrics: `claim_number` | 1.00 | Gives CLM-9001. |" in text
+    assert "(4.2 s)" in text
