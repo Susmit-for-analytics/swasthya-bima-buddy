@@ -3825,6 +3825,17 @@ Desk server run locally from `desk_runtime/` on the real Cloud SQL
 | `SESSION_SERVICE_URI=cloudsql://` in the desk | `CloudSqlSessionService` |
 | `pytest tests -q` | 175 passed |
 
+**Fix (23 Dec): "nothing yet" was spoken as "cannot reach the desk".**
+Voice test, session `f384e3f8`, Bengali: "what is the status of 506?". The
+desk answered in 66 ms with `nothing_yet: true` (HO-506 belongs to session
+`bb24d2fb`; each call sees only its own requests, by design), but the agent
+said it could not reach the desk. Fix: `desk_answer()` adds a plain
+`meaning` ("The desk was reached. No claim, callback or pre-auth has been
+saved in this conversation yet ..."), and the prompt says: `nothing_yet`
+means the desk was reached; say nothing is saved in this call and offer to
+raise a callback; "could not reach" only on `status: error`. New test
+`test_voice_tool_says_nothing_yet_plainly`; 204 passed.
+
 ### Deploy and test (after the push is approved)
 
 1. First deploy of the desk on Cloud Run (later pushes redeploy it in CI):

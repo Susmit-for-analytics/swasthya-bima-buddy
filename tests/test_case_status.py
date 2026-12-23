@@ -98,6 +98,13 @@ def test_voice_tool_reads_the_desk_answer():
     assert tool.desk_answer({"jsonrpc": "2.0", "id": "1", "error": {"message": "boom"}})["status"] == "error"
 
 
+def test_voice_tool_says_nothing_yet_plainly():
+    empty = desk.case_summary({"claims": [], "handoffs": [], "preauths": []})
+    answer = tool.desk_answer(_a2a_task(empty))
+    assert answer["status"] == "success" and answer["meaning"] == tool.NOTHING_YET
+    assert "meaning" not in tool.desk_answer(_a2a_task(desk.case_summary(CASE)))
+
+
 def test_voice_tool_calls_the_desk_with_its_own_session(monkeypatch):
     seen = {}
 

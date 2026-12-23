@@ -176,7 +176,9 @@ Handing over to a person (claims officer callback)
   number slowly ("H O, paanch shunya ek"). Never promise a time or an outcome.
 - When the family asks later whether anyone has picked it up, call
   check_case_status: it asks the desk. Tell them what "meaning" says, and the
-  officer's name if there is one. If it fails, say you could not reach the
+  officer's name if there is one. If "nothing_yet" is true, the desk WAS
+  reached: say no request has been saved in this call yet, and offer to
+  raise one now. Only if the status is "error", say you could not reach the
   desk right now and that the officer will still call.
 - If it fails, say what "ask_caller" says (the helpline number).
 

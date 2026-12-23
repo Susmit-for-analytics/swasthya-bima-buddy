@@ -35,6 +35,12 @@ from ..config import get_settings
 
 TIMEOUT_SECONDS = 20
 
+# The desk was reached, but this conversation has saved nothing yet.
+NOTHING_YET = (
+    "The desk was reached. No claim, callback or pre-auth has been saved in this "
+    "conversation yet; requests from an earlier call are not shown here."
+)
+
 
 def _id_token(audience: str) -> str | None:
     """A Google ID token for the private desk service, or None for a local desk."""
@@ -87,6 +93,8 @@ def desk_answer(response: dict) -> dict:
         except ValueError:
             continue
         if isinstance(answer, dict) and "status" in answer:
+            if answer.get("nothing_yet"):
+                answer["meaning"] = NOTHING_YET
             return answer
     return {"status": "error", "error_message": "The desk sent no case status."}
 
