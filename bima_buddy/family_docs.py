@@ -32,7 +32,6 @@ Try it: python scripts/family_docs.py ask SESSION_ID "What is the room rent limi
 
 import asyncio
 import json
-import logging
 import re
 import time
 
@@ -45,7 +44,11 @@ from . import db
 from .config import get_settings
 from .models import embedding_client
 
-logger = logging.getLogger(__name__)
+
+
+def _log(kind: str, **fields) -> None:
+    """One JSON line on stdout: Cloud Run turns it into jsonPayload.family_docs (like answer_cache)."""
+    print(json.dumps({"family_docs": kind} | fields, ensure_ascii=False), flush=True)
 
 DIMENSIONS = 768
 EMBED_BATCH = 50          # child texts per embedding call (one vector per Content)
@@ -256,12 +259,13 @@ async def search_document(session_id: str, question: str) -> list[dict]:
             (c for c in candidates if c["rerank"] >= RERANK_THRESHOLD), key=lambda c: c["rerank"], reverse=True
         )
     except Exception as exc:  # fail open: keep the hybrid order
-        logger.warning(json.dumps({"family_docs": "rerank_failed", "error": type(exc).__name__}))
+        _log("rerank_failed", error=type(exc).__name__)
     found = candidates[:FINAL_K]
-    logger.info(json.dumps({
-        "family_docs": "search", "children": len(children), "found": len(found),
-        "ms": round((time.perf_counter() - started) * 1000),
-    }))
+    _log(
+        "search", children=len(children), found=len(found),
+        top_rerank=found[0].get("rerank") if found else None,
+        pages=[c["page"] for c in found], ms=round((time.perf_counter() - started) * 1000),
+    )
     return [{k: c[k] for k in ("file_name", "page", "text", "hybrid", "rerank")} for c in found]
 
 
@@ -270,6 +274,7 @@ async def answer_from_document(question: str, language: str, passages: list[dict
     if not passages:
         return NOT_FOUND
     text = "\n\n".join(f"[{p['file_name']}, page {p['page']}]\n{p['text']}" for p in passages)
+    started = time.perf_counter()
     reply = await embedding_client().aio.models.generate_content(
         model=get_settings().vision_model,
         contents=ANSWER_PROMPT.format(language=language, not_found=NOT_FOUND, question=question, passages=text),
@@ -277,7 +282,9 @@ async def answer_from_document(question: str, language: str, passages: list[dict
             temperature=0, thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
         ),
     )
-    return (reply.text or NOT_FOUND).strip()
+    answer = (reply.text or NOT_FOUND).strip()
+    _log("answer", found=answer != NOT_FOUND, ms=round((time.perf_counter() - started) * 1000))
+    return answer
 
 
 async def documents_of(session_id: str) -> list[dict]:

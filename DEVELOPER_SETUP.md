@@ -4174,4 +4174,28 @@ gcloud run services add-iam-policy-binding bima-doc-ingest --region us-central1 
    means the service account needs `roles/discoveryengine.user`, answers still
    work in hybrid order).
 
-**Result:** to be filled in after the voice test.
+**Result (23 Dec, after the push; voice session `63a5b3b5`).**
+
+| Check | Result |
+|---|---|
+| Ingest on Cloud Run (`bima-doc-ingest`, first request on a new instance) | 82.9 s in all: Docling 81.2 s (about 33 s loading the layout and table models, conversion 56.9 s on 2 CPUs), store 1.7 s; 4 pages, 4 parents, 14 children (15 locally: the OCR text differs slightly). Within the 300 s limit; Buddy's chat reply came when it finished |
+| "मेरे डॉक्यूमेंट में रूम रेंट लिमिट क्या है?" | ask_my_document: "page 2 ke anusar ... sum insured ka 1%, yani paanch hazaar rupaye" |
+| "Amar co-payment koto ache policy te?" | ask_my_document, in Bengali: 20% from age 61, none below, page 2 |
+| "Papa ka BP kab se cover hoga?" | **went to policy_expert**: the generic wording (36 months, clauses 4.1 / 3.2.5), not the PDF's "covered from 01 Apr 2029". Fixed in the prompt (below) |
+| "Nominee kaun hai?" | ask_my_document: Sunita Das, the spouse (from the scanned page 4) |
+| "Does my document cover a hair transplant?" | "Your document does not specify whether a hair transplant is covered." |
+| Gemini Enterprise "Bima Claims Desk (cards)" after the start-up fix | cards drawn (PA-2007, `docs/screenshots/20_ge_a2ui_cards_a2a.png`) |
+| Ranking API on Cloud Run | no `rerank_failed` (a warning, which would have been logged): `bima-buddy-sa` needs no extra role |
+
+Fixes after the test (not yet pushed):
+- **Routing.** The prompt now says: once a PDF is attached, a question about
+  this family's own policy (a member, a date, their waiting period, a limit,
+  the nominee, a declared disease) goes to `ask_my_document` first, even
+  without the word "document"; `policy_expert` only if the document does not
+  say it.
+- **Logs.** The `search` line was written with `logger.info`, which Python
+  drops by default, so nothing reached Cloud Logging. Now `family_docs`
+  prints JSON like `answer_cache` does: `jsonPayload.family_docs` = `search`
+  (children, found, top rerank score, pages, ms), `answer` (found, ms) or
+  `rerank_failed`.
+- Screenshots 21, 23 and 24 in the README; the conversation link there too.

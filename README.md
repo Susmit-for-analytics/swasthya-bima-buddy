@@ -309,6 +309,10 @@ A click on Approve records the decision without the model (0.17 s at the desk):
 
 <img src="docs/screenshots/19_ge_a2ui_approve_click.png" width="520" alt="Approve clicked">
 
+The cards again on 23 Dec, after the redeploy with the family-document feature:
+
+<img src="docs/screenshots/20_ge_a2ui_cards_a2a.png" width="620" alt="A2UI pre-auth card PA-2007 in Gemini Enterprise">
+
 ### Gemini Enterprise: Insights for insurers (BigQuery)
 
 Which clauses families misunderstand most:
@@ -368,6 +372,25 @@ the number back digit by digit, checks its status with the desk when
 asked, and books a callback from a claims officer, all in Bengali:
 
 <img src="docs/screenshots/13_voice_agent_bengali.png" width="900" alt="Voice agent, Bengali call">
+
+### The family's own PDF on a call (Docling + hybrid search on Cloud SQL)
+
+The family attached a sample policy schedule (4 pages, page 4 a scan) with the
+paperclip; Buddy read it, then answered on the call from the PDF with the page,
+in Hindi, Bengali and English. The conversation on the live app:
+[session 63a5b3b5](https://bima-buddy-w5a3pcin4a-uc.a.run.app/dev-ui/?app=bima_buddy&userId=user&session=63a5b3b5-cd85-4370-8ba5-a327054ca8da).
+
+<img src="docs/screenshots/21_voice_my_document_hindi_bengali.png" width="900" alt="Room rent (Hindi) and co-payment (Bengali) answered from the PDF with the page">
+
+"Nominee kaun hai?" is answered from the scanned page (OCR); a hair transplant
+is not in the document, so Buddy says so instead of guessing:
+
+<img src="docs/screenshots/23_voice_my_document_nominee.png" width="900" alt="Nominee from the scanned page; hair transplant not in the document">
+
+The PDF reader (`bima-doc-ingest`, Cloud Run) parsing the upload with Docling
+and Tesseract: 4 pages, 4 parent and 14 child chunks saved to Cloud SQL:
+
+<img src="docs/screenshots/24_doc_ingest_log.png" width="900" alt="bima-doc-ingest log: Docling conversion and the ingest result">
 
 ### On a phone, from the QR code
 
