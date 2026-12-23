@@ -39,9 +39,7 @@ import time
 import google.auth
 import google.auth.transport.requests
 import httpx
-import numpy as np
 from google.genai import types
-from rank_bm25 import BM25Okapi
 
 from . import db
 from .config import get_settings
@@ -154,12 +152,13 @@ async def store_document(session_id: str, file_name: str, parents: list[dict]) -
     return {"parents": len(parents), "children": len(children)}
 
 
-def min_max(values) -> np.ndarray:
+def min_max(values) -> list[float]:
     """Scales scores to 0-1 (all equal -> all 0), as in the course notebook."""
-    values = np.asarray(values, dtype=float)
-    if values.size == 0 or values.max() == values.min():
-        return np.zeros_like(values)
-    return (values - values.min()) / (values.max() - values.min())
+    values = [float(v) for v in values]
+    if not values or max(values) == min(values):
+        return [0.0] * len(values)
+    low, high = min(values), max(values)
+    return [(v - low) / (high - low) for v in values]
 
 
 def tokens(text: str) -> list[str]:
@@ -174,6 +173,10 @@ def hybrid_scores(question: str, children: list[dict]) -> dict[int, float]:
     """
     if not children:
         return {}
+    # Imported here: the Claims Desk imports bima_buddy but never searches documents,
+    # and its container does not install rank-bm25.
+    from rank_bm25 import BM25Okapi
+
     dense_top = sorted(children, key=lambda c: c["dense"], reverse=True)[:DENSE_K]
     dense = dict(zip((c["id"] for c in dense_top), min_max([c["dense"] for c in dense_top])))
 

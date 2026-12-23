@@ -4137,6 +4137,16 @@ call: "mere document mein room rent limit kya hai?"
 | Clean-up | test session's rows deleted (4 parents, children cascade to 0) |
 | `pytest tests -q` | 194 passed |
 
+First push: both desk deploys failed at start-up (Agent Runtime "container
+failed to start", `bima-desk-a2a` revision 00008 not listening):
+`ModuleNotFoundError: No module named 'numpy'`. The desk copies `bima_buddy/`
+(for the guardrails), whose import chain now reached `family_docs.py`, but the
+desk container does not install the search packages. Fix: `min_max` in plain
+Python (no numpy), `rank_bm25` imported inside `hybrid_scores`. Checked by
+importing `app.agent` and `app.fast_api_app` in a venv with only the desk's
+requirements. The old desk versions kept serving meanwhile (a failed update
+or revision takes no traffic).
+
 ### Deploy and test
 
 1. Deploy the PDF reader once by hand (GitHub Actions does it on later pushes):

@@ -31,8 +31,8 @@ def test_parents_stay_on_their_page_and_children_inside_their_parent():
 
 
 def test_min_max_scales_to_0_1():
-    assert family_docs.min_max([2.0, 4.0, 6.0]).tolist() == [0.0, 0.5, 1.0]
-    assert family_docs.min_max([3.0, 3.0]).tolist() == [0.0, 0.0]
+    assert family_docs.min_max([2.0, 4.0, 6.0]) == [0.0, 0.5, 1.0]
+    assert family_docs.min_max([3.0, 3.0]) == [0.0, 0.0]
 
 
 CHILDREN = [

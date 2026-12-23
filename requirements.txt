@@ -13,4 +13,3 @@ sqlalchemy[asyncio]>=2,<3  # ADK's DatabaseSessionService (conversations in Clou
 google-cloud-bigquery>=3.30
 google-cloud-modelarmor>=0.7,<1
 rank-bm25>=0.2.2  # keyword half of the hybrid search in the family's documents (family_docs.py)
-numpy>=1.26
